@@ -1,0 +1,210 @@
+"""
+Database repository pattern for data access.
+"""
+
+import os
+import logging
+from typing import Optional, List
+from datetime import datetime
+
+from sqlalchemy import create_engine, desc
+from sqlalchemy.orm import sessionmaker, Session
+from dotenv import load_dotenv
+
+from .schema import Base, GameRecord, TeamRecord, PlayerRecord, EloRating, Prediction
+
+load_dotenv()
+
+logger = logging.getLogger(__name__)
+
+
+class DatabaseRepository:
+    """
+    Repository pattern for database operations.
+    
+    Provides clean interface for CRUD operations on NBA prediction data.
+    """
+    
+    def __init__(self, database_url: Optional[str] = None):
+        """
+        Initialize database repository.
+        
+        Args:
+            database_url: Database connection URL (defaults to DATABASE_URL env var)
+        """
+        self.database_url = database_url or os.getenv(
+            "DATABASE_URL", "sqlite:///./nba_predictor.db"
+        )
+        
+        self.engine = create_engine(self.database_url, echo=False)
+        self.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
+        
+        # Create tables if they don't exist
+        Base.metadata.create_all(bind=self.engine)
+        logger.info(f"Database initialized at {self.database_url}")
+    
+    def get_session(self) -> Session:
+        """Get a new database session."""
+        return self.SessionLocal()
+    
+    # Team operations
+    def upsert_team(self, team_data: dict) -> TeamRecord:
+        """Insert or update team record."""
+        with self.get_session() as session:
+            team = session.query(TeamRecord).filter_by(team_id=team_data["team_id"]).first()
+            
+            if team:
+                for key, value in team_data.items():
+                    setattr(team, key, value)
+            else:
+                team = TeamRecord(**team_data)
+                session.add(team)
+            
+            session.commit()
+            session.refresh(team)
+            return team
+    
+    def get_team(self, team_id: int) -> Optional[TeamRecord]:
+        """Get team by ID."""
+        with self.get_session() as session:
+            return session.query(TeamRecord).filter_by(team_id=team_id).first()
+    
+    def get_all_teams(self) -> List[TeamRecord]:
+        """Get all teams."""
+        with self.get_session() as session:
+            return session.query(TeamRecord).all()
+    
+    # Game operations
+    def upsert_game(self, game_data: dict) -> GameRecord:
+        """Insert or update game record."""
+        with self.get_session() as session:
+            game = session.query(GameRecord).filter_by(game_id=game_data["game_id"]).first()
+            
+            if game:
+                for key, value in game_data.items():
+                    setattr(game, key, value)
+            else:
+                game = GameRecord(**game_data)
+                session.add(game)
+            
+            session.commit()
+            session.refresh(game)
+            return game
+    
+    def get_game(self, game_id: int) -> Optional[GameRecord]:
+        """Get game by ID."""
+        with self.get_session() as session:
+            return session.query(GameRecord).filter_by(game_id=game_id).first()
+    
+    def get_games_by_date(self, game_date: datetime) -> List[GameRecord]:
+        """Get all games on a specific date."""
+        with self.get_session() as session:
+            return session.query(GameRecord).filter_by(game_date=game_date).all()
+    
+    def get_team_games(self, team_id: int, season: Optional[int] = None) -> List[GameRecord]:
+        """Get all games for a team, optionally filtered by season."""
+        with self.get_session() as session:
+            query = session.query(GameRecord).filter(
+                (GameRecord.home_team_id == team_id) | (GameRecord.away_team_id == team_id)
+            )
+            
+            if season:
+                query = query.filter_by(season=season)
+            
+            return query.order_by(GameRecord.game_date).all()
+    
+    # Player operations
+    def upsert_player(self, player_data: dict) -> PlayerRecord:
+        """Insert or update player record."""
+        with self.get_session() as session:
+            player = session.query(PlayerRecord).filter_by(player_id=player_data["player_id"]).first()
+            
+            if player:
+                for key, value in player_data.items():
+                    setattr(player, key, value)
+                player.updated_at = datetime.utcnow()
+            else:
+                player = PlayerRecord(**player_data)
+                session.add(player)
+            
+            session.commit()
+            session.refresh(player)
+            return player
+    
+    def get_team_players(self, team_id: int) -> List[PlayerRecord]:
+        """Get all players for a team."""
+        with self.get_session() as session:
+            return session.query(PlayerRecord).filter_by(team_id=team_id).all()
+    
+    def get_injured_players(self, team_id: Optional[int] = None) -> List[PlayerRecord]:
+        """Get injured players, optionally filtered by team."""
+        with self.get_session() as session:
+            query = session.query(PlayerRecord).filter_by(is_injured=True)
+            
+            if team_id:
+                query = query.filter_by(team_id=team_id)
+            
+            return query.all()
+    
+    # Elo rating operations
+    def save_elo_rating(self, team_id: int, rating: float, season: int, game_id: Optional[int] = None) -> EloRating:
+        """Save new Elo rating for a team."""
+        with self.get_session() as session:
+            elo = EloRating(
+                team_id=team_id,
+                rating=rating,
+                season=season,
+                game_id=game_id,
+            )
+            session.add(elo)
+            session.commit()
+            session.refresh(elo)
+            return elo
+    
+    def get_latest_elo(self, team_id: int, season: int) -> Optional[EloRating]:
+        """Get the most recent Elo rating for a team in a season."""
+        with self.get_session() as session:
+            return (
+                session.query(EloRating)
+                .filter_by(team_id=team_id, season=season)
+                .order_by(desc(EloRating.updated_at))
+                .first()
+            )
+    
+    def get_team_elo_history(self, team_id: int, season: int) -> List[EloRating]:
+        """Get Elo rating history for a team in a season."""
+        with self.get_session() as session:
+            return (
+                session.query(EloRating)
+                .filter_by(team_id=team_id, season=season)
+                .order_by(EloRating.updated_at)
+                .all()
+            )
+    
+    # Prediction operations
+    def save_prediction(self, prediction_data: dict) -> Prediction:
+        """Save prediction record."""
+        with self.get_session() as session:
+            prediction = Prediction(**prediction_data)
+            session.add(prediction)
+            session.commit()
+            session.refresh(prediction)
+            return prediction
+    
+    def get_predictions_by_game(self, game_id: int) -> List[Prediction]:
+        """Get all predictions for a game."""
+        with self.get_session() as session:
+            return session.query(Prediction).filter_by(game_id=game_id).all()
+    
+    def get_predictions_by_date(self, prediction_date: datetime) -> List[Prediction]:
+        """Get all predictions made on a specific date."""
+        with self.get_session() as session:
+            return session.query(Prediction).filter_by(prediction_date=prediction_date).all()
+    
+    def update_prediction_outcome(self, prediction_id: int, actual_home_win: bool) -> None:
+        """Update prediction with actual game outcome."""
+        with self.get_session() as session:
+            prediction = session.query(Prediction).filter_by(id=prediction_id).first()
+            if prediction:
+                prediction.actual_home_win = actual_home_win
+                session.commit()

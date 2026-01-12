@@ -1,0 +1,68 @@
+# NBA Prediction System Configuration
+
+# Elo Rating Parameters
+elo:
+  initial_rating: 1500.0
+  k_factor: 20.0
+  home_advantage: 100.0
+  use_margin_of_victory: true
+  season_carryover_pct: 0.75
+
+# Feature Engineering Settings
+features:
+  use_injury: true
+  use_roster_power: true
+  use_h2h: true
+  use_rest: true
+  use_rolling: true
+  
+  # Rolling statistics window
+  rolling_window: 10
+  
+  # H2H lookback
+  h2h_lookback_games: 10
+
+# Model Configuration
+model:
+  type: "lightgbm"  # Options: logistic, lightgbm, xgboost
+  use_residual_correction: true
+  
+  # Model hyperparameters
+  lightgbm:
+    n_estimators: 100
+    learning_rate: 0.05
+    max_depth: 5
+    num_leaves: 31
+  
+  xgboost:
+    n_estimators: 100
+    learning_rate: 0.05
+    max_depth: 5
+  
+  logistic:
+    max_iter: 1000
+    C: 1.0
+
+# Training Configuration
+training:
+  test_size: 0.2
+  random_state: 42
+  cv_folds: 5
+
+# API Configuration
+api:
+  cache_ttl: 3600  # 1 hour in seconds
+  retry_attempts: 3
+  backoff_multiplier: 1
+  backoff_min: 2
+  backoff_max: 10
+
+# Database Configuration
+database:
+  url: "sqlite:///./nba_predictor.db"
+  echo: false
+
+# Logging Configuration
+logging:
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
