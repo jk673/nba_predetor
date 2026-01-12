@@ -30,13 +30,13 @@ logger = logging.getLogger(__name__)
 class StatPalClient:
     """
     StatPal API client with retry/backoff mechanism and caching support.
-    
+
     Features:
     - Automatic retry with exponential backoff
     - Response caching to minimize API calls
     - Environment-based configuration (STATPAL_ACCESS_KEY)
     """
-    
+
     def __init__(
         self,
         access_key: Optional[str] = None,
@@ -46,7 +46,7 @@ class StatPalClient:
     ):
         """
         Initialize StatPal API client.
-        
+
         Args:
             access_key: API access key (defaults to STATPAL_ACCESS_KEY env var)
             base_url: API base URL (defaults to STATPAL_BASE_URL env var)
@@ -54,47 +54,47 @@ class StatPalClient:
             cache_ttl: Cache time-to-live in seconds (default: 1 hour)
         """
         self.access_key = access_key or os.getenv("STATPAL_ACCESS_KEY")
-        self.base_url = base_url or os.getenv(
-            "STATPAL_BASE_URL", "https://api.statpal.com"
-        )
-        
+        self.base_url = base_url or os.getenv("STATPAL_BASE_URL", "https://api.statpal.com")
+
         if not self.access_key:
             logger.warning("STATPAL_ACCESS_KEY not set. API calls may fail.")
-        
+
         self.cache_dir = cache_dir or Path("cache/statpal")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.cache_ttl = cache_ttl
-        
+
         self.session = requests.Session()
-        self.session.headers.update({
-            "Authorization": f"Bearer {self.access_key}",
-            "Content-Type": "application/json",
-        })
-    
+        self.session.headers.update(
+            {
+                "Authorization": f"Bearer {self.access_key}",
+                "Content-Type": "application/json",
+            }
+        )
+
     def _get_cache_path(self, cache_key: str) -> Path:
         """Get cache file path for a given key."""
         return self.cache_dir / f"{cache_key}.json"
-    
+
     def _get_from_cache(self, cache_key: str) -> Optional[Dict[str, Any]]:
         """Retrieve data from cache if valid."""
         cache_path = self._get_cache_path(cache_key)
-        
+
         if not cache_path.exists():
             return None
-        
+
         # Check if cache is still valid
         cache_age = time.time() - cache_path.stat().st_mtime
         if cache_age > self.cache_ttl:
             logger.debug(f"Cache expired for {cache_key}")
             return None
-        
+
         try:
             with open(cache_path, "r") as f:
                 return json.load(f)
         except Exception as e:
             logger.warning(f"Failed to load cache for {cache_key}: {e}")
             return None
-    
+
     def _save_to_cache(self, cache_key: str, data: Dict[str, Any]) -> None:
         """Save data to cache."""
         cache_path = self._get_cache_path(cache_key)
@@ -103,7 +103,7 @@ class StatPalClient:
                 json.dump(data, f)
         except Exception as e:
             logger.warning(f"Failed to save cache for {cache_key}: {e}")
-    
+
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=2, max=10),
@@ -114,48 +114,48 @@ class StatPalClient:
     ) -> Dict[str, Any]:
         """
         Make HTTP request to StatPal API with retry logic.
-        
+
         Args:
             endpoint: API endpoint path
             params: Query parameters
             use_cache: Whether to use caching
-            
+
         Returns:
             Response data as dictionary
         """
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
         cache_key = f"{endpoint}_{json.dumps(params or {}, sort_keys=True)}"
-        
+
         # Try cache first
         if use_cache:
             cached_data = self._get_from_cache(cache_key)
             if cached_data is not None:
                 logger.debug(f"Cache hit for {endpoint}")
                 return cached_data
-        
+
         # Make API request
         logger.info(f"Making API request to {endpoint}")
         response = self.session.get(url, params=params)
         response.raise_for_status()
-        
+
         data = response.json()
-        
+
         # Save to cache
         if use_cache:
             self._save_to_cache(cache_key, data)
-        
+
         return data
-    
+
     def get_games(
         self, date: Optional[datetime] = None, team_id: Optional[int] = None
     ) -> List[Game]:
         """
         Get games for a specific date or team.
-        
+
         Args:
             date: Game date (defaults to today)
             team_id: Filter by team ID
-            
+
         Returns:
             List of Game objects
         """
@@ -164,7 +164,7 @@ class StatPalClient:
             params["date"] = date.strftime("%Y-%m-%d")
         if team_id:
             params["team_id"] = team_id
-        
+
         try:
             data = self._make_request("games", params=params)
             # Parse response into Game objects
@@ -174,14 +174,14 @@ class StatPalClient:
         except Exception as e:
             logger.error(f"Failed to fetch games: {e}")
             return []
-    
+
     def get_team(self, team_id: int) -> Optional[Team]:
         """
         Get team details by ID.
-        
+
         Args:
             team_id: Team ID
-            
+
         Returns:
             Team object or None if not found
         """
@@ -191,11 +191,11 @@ class StatPalClient:
         except Exception as e:
             logger.error(f"Failed to fetch team {team_id}: {e}")
             return None
-    
+
     def get_teams(self) -> List[Team]:
         """
         Get all NBA teams.
-        
+
         Returns:
             List of Team objects
         """
@@ -206,14 +206,14 @@ class StatPalClient:
         except Exception as e:
             logger.error(f"Failed to fetch teams: {e}")
             return []
-    
+
     def get_player(self, player_id: int) -> Optional[Player]:
         """
         Get player details by ID.
-        
+
         Args:
             player_id: Player ID
-            
+
         Returns:
             Player object or None if not found
         """
@@ -223,14 +223,14 @@ class StatPalClient:
         except Exception as e:
             logger.error(f"Failed to fetch player {player_id}: {e}")
             return None
-    
+
     def get_team_roster(self, team_id: int) -> List[Player]:
         """
         Get team roster.
-        
+
         Args:
             team_id: Team ID
-            
+
         Returns:
             List of Player objects
         """
@@ -241,14 +241,14 @@ class StatPalClient:
         except Exception as e:
             logger.error(f"Failed to fetch roster for team {team_id}: {e}")
             return []
-    
+
     def get_injured_players(self, team_id: Optional[int] = None) -> List[Player]:
         """
         Get list of injured players.
-        
+
         Args:
             team_id: Optional team ID to filter by
-            
+
         Returns:
             List of injured Player objects
         """
@@ -256,7 +256,7 @@ class StatPalClient:
         if team_id:
             params["team_id"] = team_id
         params["status"] = "injured"
-        
+
         try:
             data = self._make_request("players/injuries", params=params)
             players = [Player(**player_data) for player_data in data.get("players", [])]
@@ -264,24 +264,22 @@ class StatPalClient:
         except Exception as e:
             logger.error(f"Failed to fetch injured players: {e}")
             return []
-    
-    def get_player_stats(
-        self, player_id: int, game_id: Optional[int] = None
-    ) -> List[PlayerStats]:
+
+    def get_player_stats(self, player_id: int, game_id: Optional[int] = None) -> List[PlayerStats]:
         """
         Get player statistics.
-        
+
         Args:
             player_id: Player ID
             game_id: Optional specific game ID
-            
+
         Returns:
             List of PlayerStats objects
         """
         params = {}
         if game_id:
             params["game_id"] = game_id
-        
+
         try:
             data = self._make_request(f"players/{player_id}/stats", params=params)
             stats = [PlayerStats(**stat_data) for stat_data in data.get("stats", [])]

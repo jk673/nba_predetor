@@ -12,7 +12,7 @@ def test_import():
     from src.elo import EloEngine
     from src.features import InjuryFeatureExtractor
     from src.models import ModelTrainer
-    
+
     assert StatPalClient is not None
     assert DatabaseRepository is not None
     assert EloEngine is not None

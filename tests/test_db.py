@@ -23,12 +23,12 @@ def test_team_upsert(db_repo):
         "city": "Test City",
         "conference": "East",
     }
-    
+
     # Insert
     team = db_repo.upsert_team(team_data)
     assert team.team_id == 1
     assert team.name == "Test Team"
-    
+
     # Update
     team_data["name"] = "Updated Team"
     team = db_repo.upsert_team(team_data)
@@ -40,11 +40,11 @@ def test_elo_rating(db_repo):
     # Add a team first
     team_data = {"team_id": 1, "name": "Team 1", "abbreviation": "T1", "city": "City"}
     db_repo.upsert_team(team_data)
-    
+
     # Save Elo rating
     elo = db_repo.save_elo_rating(team_id=1, rating=1520.5, season=2024)
     assert elo.rating == 1520.5
-    
+
     # Retrieve latest
     latest = db_repo.get_latest_elo(team_id=1, season=2024)
     assert latest.rating == 1520.5
@@ -55,7 +55,7 @@ def test_game_record(db_repo):
     # Add teams
     db_repo.upsert_team({"team_id": 1, "name": "Home", "abbreviation": "HOM", "city": "City1"})
     db_repo.upsert_team({"team_id": 2, "name": "Away", "abbreviation": "AWY", "city": "City2"})
-    
+
     # Add game
     game_data = {
         "game_id": 1,
@@ -67,7 +67,7 @@ def test_game_record(db_repo):
         "away_team_score": 105,
         "is_completed": True,
     }
-    
+
     game = db_repo.upsert_game(game_data)
     assert game.home_team_score == 110
     assert game.is_completed is True

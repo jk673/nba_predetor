@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 class Team(BaseModel):
     """NBA Team model."""
-    
+
     team_id: int
     name: str
     abbreviation: str
@@ -20,7 +20,7 @@ class Team(BaseModel):
 
 class Player(BaseModel):
     """NBA Player model."""
-    
+
     player_id: int
     name: str
     team_id: Optional[int] = None
@@ -32,7 +32,7 @@ class Player(BaseModel):
 
 class PlayerStats(BaseModel):
     """Player statistics model."""
-    
+
     player_id: int
     game_id: int
     points: float = 0.0
@@ -52,7 +52,7 @@ class PlayerStats(BaseModel):
 
 class Game(BaseModel):
     """NBA Game model."""
-    
+
     game_id: int
     home_team_id: int
     away_team_id: int
