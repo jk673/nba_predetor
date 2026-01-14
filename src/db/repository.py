@@ -11,7 +11,7 @@ from sqlalchemy import create_engine, desc
 from sqlalchemy.orm import sessionmaker, Session
 from dotenv import load_dotenv
 
-from .schema import Base, GameRecord, TeamRecord, PlayerRecord, EloRating, Prediction
+from .schema import Base, GameRecord, TeamRecord, PlayerRecord, EloRating, Prediction, StandingRecord
 
 load_dotenv()
 
@@ -212,3 +212,89 @@ class DatabaseRepository:
             if prediction:
                 prediction.actual_home_win = actual_home_win
                 session.commit()
+
+    # Standing operations
+    def upsert_standing(self, standing_data: dict) -> StandingRecord:
+        """
+        Insert or update standing record.
+
+        Uses team_id + season + snapshot_date as the unique key for upsert.
+        """
+        with self.get_session() as session:
+            standing = (
+                session.query(StandingRecord)
+                .filter_by(
+                    team_id=standing_data["team_id"],
+                    season=standing_data["season"],
+                    snapshot_date=standing_data["snapshot_date"],
+                )
+                .first()
+            )
+
+            if standing:
+                for key, value in standing_data.items():
+                    setattr(standing, key, value)
+                standing.updated_at = datetime.utcnow()
+            else:
+                standing = StandingRecord(**standing_data)
+                session.add(standing)
+
+            session.commit()
+            session.refresh(standing)
+            return standing
+
+    def get_standings_by_date(
+        self, snapshot_date: datetime, season: Optional[int] = None
+    ) -> List[StandingRecord]:
+        """Get all standings for a specific snapshot date."""
+        with self.get_session() as session:
+            query = session.query(StandingRecord).filter_by(snapshot_date=snapshot_date)
+
+            if season:
+                query = query.filter_by(season=season)
+
+            return query.all()
+
+    def get_team_standing(
+        self, team_id: int, season: int, snapshot_date: Optional[datetime] = None
+    ) -> Optional[StandingRecord]:
+        """Get standing for a specific team."""
+        with self.get_session() as session:
+            query = session.query(StandingRecord).filter_by(team_id=team_id, season=season)
+
+            if snapshot_date:
+                query = query.filter_by(snapshot_date=snapshot_date)
+            else:
+                query = query.order_by(desc(StandingRecord.snapshot_date))
+
+            return query.first()
+
+    def get_latest_standings(self, season: int) -> List[StandingRecord]:
+        """Get the most recent standings for a season."""
+        with self.get_session() as session:
+            # Get the latest snapshot date for this season
+            latest_date = (
+                session.query(StandingRecord.snapshot_date)
+                .filter_by(season=season)
+                .order_by(desc(StandingRecord.snapshot_date))
+                .first()
+            )
+
+            if not latest_date:
+                return []
+
+            return (
+                session.query(StandingRecord)
+                .filter_by(season=season, snapshot_date=latest_date[0])
+                .order_by(StandingRecord.rank_overall)
+                .all()
+            )
+
+    def count_standings_by_date(self, snapshot_date: datetime, season: int) -> int:
+        """Count standings records for a specific date and season."""
+        with self.get_session() as session:
+            return (
+                session.query(StandingRecord)
+                .filter_by(snapshot_date=snapshot_date, season=season)
+                .count()
+            )

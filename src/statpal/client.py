@@ -7,7 +7,7 @@ import time
 import json
 import logging
 from typing import Optional, List, Dict, Any
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import requests
@@ -325,4 +325,26 @@ class StatPalClient:
             return data
         except Exception as e:
             logger.error(f"Failed to fetch daily games for {day_offset}: {e}")
+            raise
+
+    def get_standings(self, use_cache: bool = True) -> Dict[str, Any]:
+        """
+        Get current NBA standings.
+
+        Returns:
+            Raw API response containing standings data.
+            Response structure typically contains team standings with:
+            - Conference standings (East/West)
+            - Team records (wins, losses)
+            - Home/Away records
+            - Form indicators (last_10, streak)
+
+        Raises:
+            Exception: If API request fails
+        """
+        try:
+            data = self._make_request("standings", use_cache=use_cache)
+            return data
+        except Exception as e:
+            logger.error(f"Failed to fetch standings: {e}")
             raise

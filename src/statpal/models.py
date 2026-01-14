@@ -3,8 +3,8 @@ StatPal API data models using Pydantic.
 """
 
 from datetime import datetime
-from typing import Optional, List
-from pydantic import BaseModel, Field
+from typing import Optional
+from pydantic import BaseModel
 
 
 class Team(BaseModel):
@@ -64,5 +64,46 @@ class Game(BaseModel):
     is_completed: bool = False
     home_team: Optional[Team] = None
     away_team: Optional[Team] = None
+
+
+class TeamStanding(BaseModel):
+    """NBA Team Standing model.
+
+    Represents a team's current standing in the league including:
+    - Overall and conference rankings
+    - Win/loss records (total, home, away)
+    - Conference and division info
+    - Form indicators (last_10, streak)
+    """
+
+    team_id: int
+    team_name: str
+    team_abbreviation: Optional[str] = None
+
+    # Rankings
+    rank_overall: Optional[int] = None
+    rank_conference: Optional[int] = None
+
+    # Conference and Division
+    conference: str  # "East" or "West"
+    division: str
+
+    # Win/Loss records
+    wins: int = 0
+    losses: int = 0
+    win_pct: Optional[float] = None
+    games_behind: Optional[float] = None
+
+    # Home/Away records
+    home_wins: int = 0
+    home_losses: int = 0
+    away_wins: int = 0
+    away_losses: int = 0
+
+    # Form indicators
+    last_10_wins: int = 0
+    last_10_losses: int = 0
+    streak_type: Optional[str] = None  # "W" or "L"
+    streak_length: int = 0
 
 
