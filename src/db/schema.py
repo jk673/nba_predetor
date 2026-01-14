@@ -74,6 +74,7 @@ class GameRecord(Base):
     season = Column(Integer, nullable=False)
     home_team_score = Column(Integer)
     away_team_score = Column(Integer)
+    status = Column(String(50))  # "Finished", "After Over Time", "Not Started", etc.
     is_completed = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

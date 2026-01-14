@@ -60,6 +60,7 @@ class Game(BaseModel):
     season: int
     home_team_score: Optional[int] = None
     away_team_score: Optional[int] = None
+    status: Optional[str] = None  # e.g., "Finished", "After Over Time", "Not Started"
     is_completed: bool = False
     home_team: Optional[Team] = None
     away_team: Optional[Team] = None
