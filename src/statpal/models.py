@@ -64,3 +64,5 @@ class Game(BaseModel):
     is_completed: bool = False
     home_team: Optional[Team] = None
     away_team: Optional[Team] = None
+
+
