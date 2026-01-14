@@ -117,6 +117,44 @@ class PlayerTeamHistory(Base):
     )
 
 
+class InjuryRecord(Base):
+    """Injury records table.
+
+    Event-based schema for tracking player injuries.
+
+    Policy:
+    - Each injury is a distinct event with detected_at timestamp
+    - Active injuries have active=True and resolved_at=NULL
+    - When a player is no longer in the injuries response, mark active=False
+      and set resolved_at to the detection time
+    - Status is normalized: "Out", "Suspended" → "Sidelined"; "Questionable", "GTD" → "GTD"
+    """
+
+    __tablename__ = "injuries"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    player_id = Column(Integer, nullable=False)
+    player_name = Column(String(100), nullable=False)  # Denormalized for convenience
+    team_abbr = Column(String(10), nullable=False)
+    status = Column(String(20), nullable=False)  # "Sidelined" or "GTD"
+    description = Column(String(255), nullable=True)  # Injury description
+    injury_date = Column(DateTime, nullable=True)  # When injury occurred (if available)
+    active = Column(Boolean, nullable=False, default=True)  # Currently injured
+    detected_at = Column(DateTime, nullable=False)  # When we first saw this injury
+    resolved_at = Column(DateTime, nullable=True)  # When player was no longer injured
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        # Index for finding active injuries by team
+        Index("ix_injuries_team_active", "team_abbr", "active"),
+        # Index for finding active injuries by player
+        Index("ix_injuries_player_active", "player_id", "active"),
+        # Index for finding injuries by date
+        Index("ix_injuries_detected_at", "detected_at"),
+    )
+
+
 class GameRecord(Base):
     """Game records table."""
 

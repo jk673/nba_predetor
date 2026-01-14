@@ -372,3 +372,26 @@ class StatPalClient:
         except Exception as e:
             logger.error(f"Failed to fetch roster for {team_abbr}: {e}")
             raise
+
+    def get_injuries_by_abbr(self, team_abbr: str, use_cache: bool = False) -> Dict[str, Any]:
+        """
+        Get injury report for a team by abbreviation.
+
+        Args:
+            team_abbr: Team abbreviation (e.g., "bos", "lal")
+            use_cache: Whether to use caching (default False for fresh injury data)
+
+        Returns:
+            Raw API response containing injury data.
+            Expected structure: {"injuries": [...]} or {"players": [...]}
+            Each injury expected to have: player_id, player_name, status, description, date
+
+        Raises:
+            Exception: If API request fails
+        """
+        try:
+            data = self._make_request(f"injuries/{team_abbr.lower()}", use_cache=use_cache)
+            return data
+        except Exception as e:
+            logger.error(f"Failed to fetch injuries for {team_abbr}: {e}")
+            raise

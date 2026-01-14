@@ -20,6 +20,7 @@ from .schema import (
     EloRating,
     Prediction,
     StandingRecord,
+    InjuryRecord,
 )
 
 load_dotenv()
@@ -500,3 +501,148 @@ class DatabaseRepository:
         """Get player by ID."""
         with self.get_session() as session:
             return session.query(PlayerRecord).filter_by(player_id=player_id).first()
+
+    # Injury operations
+    def upsert_injury(
+        self,
+        injury_data: dict,
+        detected_at: Optional[datetime] = None,
+    ) -> tuple:
+        """
+        Insert or update injury record.
+
+        If an active injury exists for the same player+team, update it.
+        Otherwise, create a new injury record.
+
+        Args:
+            injury_data: Dict with player_id, player_name, team_abbr, status, description
+            detected_at: When injury was detected (defaults to now)
+
+        Returns:
+            Tuple of (InjuryRecord, action) where action is:
+            - "inserted": new injury created
+            - "updated": existing injury updated
+            - "no_change": injury exists, no updates needed
+        """
+        detected_at = detected_at or datetime.utcnow()
+        action = "no_change"
+
+        with self.get_session() as session:
+            # Find existing active injury for this player
+            existing = (
+                session.query(InjuryRecord)
+                .filter_by(
+                    player_id=injury_data["player_id"],
+                    team_abbr=injury_data["team_abbr"].lower(),
+                    active=True,
+                )
+                .first()
+            )
+
+            if existing:
+                # Update existing injury if status or description changed
+                changed = False
+                if existing.status != injury_data.get("status"):
+                    existing.status = injury_data.get("status")
+                    changed = True
+                if existing.description != injury_data.get("description"):
+                    existing.description = injury_data.get("description")
+                    changed = True
+                if existing.player_name != injury_data.get("player_name"):
+                    existing.player_name = injury_data.get("player_name")
+                    changed = True
+
+                if changed:
+                    existing.updated_at = datetime.utcnow()
+                    action = "updated"
+
+                session.commit()
+                session.refresh(existing)
+                return existing, action
+            else:
+                # Create new injury record
+                injury = InjuryRecord(
+                    player_id=injury_data["player_id"],
+                    player_name=injury_data["player_name"],
+                    team_abbr=injury_data["team_abbr"].lower(),
+                    status=injury_data["status"],
+                    description=injury_data.get("description"),
+                    injury_date=injury_data.get("injury_date"),
+                    active=True,
+                    detected_at=detected_at,
+                    resolved_at=None,
+                )
+                session.add(injury)
+                session.commit()
+                session.refresh(injury)
+                return injury, "inserted"
+
+    def get_active_injuries_by_team(self, team_abbr: str) -> List[InjuryRecord]:
+        """Get all active injuries for a team."""
+        with self.get_session() as session:
+            return (
+                session.query(InjuryRecord)
+                .filter_by(team_abbr=team_abbr.lower(), active=True)
+                .all()
+            )
+
+    def get_all_active_injuries(self) -> List[InjuryRecord]:
+        """Get all active injuries across all teams."""
+        with self.get_session() as session:
+            return session.query(InjuryRecord).filter_by(active=True).all()
+
+    def resolve_missing_injuries(
+        self,
+        team_abbr: str,
+        current_player_ids: List[int],
+        resolved_at: Optional[datetime] = None,
+    ) -> int:
+        """
+        Mark injuries as resolved if player is no longer in the injury list.
+
+        Args:
+            team_abbr: Team abbreviation
+            current_player_ids: List of player IDs currently injured for this team
+            resolved_at: When to mark as resolved (defaults to now)
+
+        Returns:
+            Number of injuries resolved
+        """
+        resolved_at = resolved_at or datetime.utcnow()
+        resolved_count = 0
+
+        with self.get_session() as session:
+            # Get all active injuries for this team
+            active_injuries = (
+                session.query(InjuryRecord)
+                .filter_by(team_abbr=team_abbr.lower(), active=True)
+                .all()
+            )
+
+            for injury in active_injuries:
+                if injury.player_id not in current_player_ids:
+                    injury.active = False
+                    injury.resolved_at = resolved_at
+                    injury.updated_at = datetime.utcnow()
+                    resolved_count += 1
+
+            session.commit()
+
+        return resolved_count
+
+    def count_injuries(self, active_only: bool = False) -> int:
+        """Count total injuries in database."""
+        with self.get_session() as session:
+            query = session.query(InjuryRecord)
+            if active_only:
+                query = query.filter_by(active=True)
+            return query.count()
+
+    def count_active_injuries_by_team(self, team_abbr: str) -> int:
+        """Count active injuries for a specific team."""
+        with self.get_session() as session:
+            return (
+                session.query(InjuryRecord)
+                .filter_by(team_abbr=team_abbr.lower(), active=True)
+                .count()
+            )
