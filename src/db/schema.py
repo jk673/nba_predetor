@@ -44,7 +44,11 @@ class TeamRecord(Base):
 
 
 class PlayerRecord(Base):
-    """Player records table."""
+    """Player records table.
+
+    Stores player information including biographical data and current status.
+    Team assignment history is tracked separately in PlayerTeamHistory.
+    """
 
     __tablename__ = "players"
 
@@ -53,12 +57,64 @@ class PlayerRecord(Base):
     team_id = Column(Integer, ForeignKey("teams.team_id"), nullable=True)
     position = Column(String(10))
     jersey_number = Column(Integer)
+    age = Column(Integer, nullable=True)  # Player's age
+    salary = Column(Integer, nullable=True)  # Player's salary (nullable per spec)
     is_injured = Column(Boolean, default=False)
     injury_status = Column(String(100))
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
+    # Relationships
+    team_history = relationship("PlayerTeamHistory", back_populates="player")
+
     __table_args__ = (Index("ix_players_team_id", "team_id"),)
+
+
+class PlayerTeamHistory(Base):
+    """Player team assignment history table.
+
+    Tracks team changes over time (trades, free agent signings, etc.)
+    with effective_from/effective_to dates.
+
+    Policy: KEEP HISTORY - never overwrite, always create new records.
+
+    Rules:
+    - When a player appears for team X and there is an open-ended record
+      (effective_to IS NULL) for the same player+season:
+        - If same team, do nothing.
+        - If different team, close previous record by setting effective_to = now,
+          then insert new record with effective_from = now, effective_to = NULL.
+    """
+
+    __tablename__ = "player_team_history"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    player_id = Column(Integer, ForeignKey("players.player_id"), nullable=False)
+    team_abbr = Column(String(10), nullable=False)  # Team abbreviation (e.g., "bos", "lal")
+    season = Column(Integer, nullable=False)  # NBA season year (e.g., 2025)
+    effective_from = Column(DateTime, nullable=False)
+    effective_to = Column(DateTime, nullable=True)  # NULL means current assignment
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    # Relationships
+    player = relationship("PlayerRecord", back_populates="team_history")
+
+    __table_args__ = (
+        # Unique constraint: one open record per player per season per team
+        Index(
+            "ix_player_team_history_lookup",
+            "player_id",
+            "season",
+            "team_abbr",
+            "effective_from",
+            unique=True,
+        ),
+        Index("ix_player_team_history_player", "player_id"),
+        Index("ix_player_team_history_team", "team_abbr"),
+        Index("ix_player_team_history_season", "season"),
+        # Index for finding current assignments (effective_to IS NULL)
+        Index("ix_player_team_history_current", "player_id", "season", "effective_to"),
+    )
 
 
 class GameRecord(Base):

@@ -28,14 +28,14 @@ jobs:
 
       - name: Enforce tests when code changes
         shell: bash
+        env:
+          CHANGED: ${{ steps.diff.outputs.changed }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
-          CHANGED="${{ steps.diff.outputs.changed }}"
 
           # Check for NO_TESTS_NEEDED in PR title or body
-          PR_TITLE="${{ github.event.pull_request.title }}"
-          PR_BODY="${{ github.event.pull_request.body }}"
-
           if echo "$PR_TITLE $PR_BODY" | grep -q "NO_TESTS_NEEDED:"; then
             echo "✅ NO_TESTS_NEEDED found in PR - skipping test requirement check"
             exit 0
