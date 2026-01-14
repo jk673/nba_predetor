@@ -11,7 +11,16 @@ from sqlalchemy import create_engine, desc
 from sqlalchemy.orm import sessionmaker, Session
 from dotenv import load_dotenv
 
-from .schema import Base, GameRecord, TeamRecord, PlayerRecord, EloRating, Prediction, StandingRecord
+from .schema import (
+    Base,
+    GameRecord,
+    TeamRecord,
+    PlayerRecord,
+    PlayerTeamHistory,
+    EloRating,
+    Prediction,
+    StandingRecord,
+)
 
 load_dotenv()
 
@@ -298,3 +307,196 @@ class DatabaseRepository:
                 .filter_by(snapshot_date=snapshot_date, season=season)
                 .count()
             )
+
+    # Player roster operations with team history tracking
+    def upsert_player_roster(
+        self,
+        player_data: dict,
+        team_abbr: str,
+        season: int,
+        effective_date: Optional[datetime] = None,
+    ) -> tuple:
+        """
+        Insert or update player record and manage team history.
+
+        Implements KEEP HISTORY policy:
+        - If player has open record for same team+season: do nothing to history
+        - If player has open record for different team: close it and open new one
+        - If no open record: create new one
+
+        Args:
+            player_data: Player data dict with player_id, name, position, age, salary
+            team_abbr: Team abbreviation
+            season: NBA season year
+            effective_date: When the assignment became effective (defaults to now)
+
+        Returns:
+            Tuple of (PlayerRecord, action) where action is:
+            - "inserted": new player created
+            - "updated": existing player updated
+            - "history_changed": team history was modified (trade/transfer)
+            - "no_change": player exists, same team, no updates needed
+        """
+        effective_date = effective_date or datetime.utcnow()
+        action = "no_change"
+
+        with self.get_session() as session:
+            # Upsert player record
+            player = (
+                session.query(PlayerRecord)
+                .filter_by(player_id=player_data["player_id"])
+                .first()
+            )
+
+            if player:
+                # Update existing player
+                changed = False
+                for key, value in player_data.items():
+                    if getattr(player, key, None) != value:
+                        setattr(player, key, value)
+                        changed = True
+                if changed:
+                    player.updated_at = datetime.utcnow()
+                    action = "updated"
+            else:
+                # Insert new player
+                player = PlayerRecord(**player_data)
+                session.add(player)
+                session.flush()  # Get player_id
+                action = "inserted"
+
+            # Manage team history
+            history_action = self._manage_team_history(
+                session, player.player_id, team_abbr, season, effective_date
+            )
+
+            if history_action == "history_changed":
+                action = "history_changed"
+            elif history_action == "inserted" and action == "no_change":
+                action = "updated"
+
+            session.commit()
+            session.refresh(player)
+            return player, action
+
+    def _manage_team_history(
+        self,
+        session: Session,
+        player_id: int,
+        team_abbr: str,
+        season: int,
+        effective_date: datetime,
+    ) -> str:
+        """
+        Manage player team history within a session.
+
+        Args:
+            session: Active database session
+            player_id: Player ID
+            team_abbr: New team abbreviation
+            season: NBA season
+            effective_date: When assignment became effective
+
+        Returns:
+            Action taken: "no_change", "inserted", "history_changed"
+        """
+        team_abbr = team_abbr.lower()
+
+        # Find current open record for this player+season
+        current_record = (
+            session.query(PlayerTeamHistory)
+            .filter_by(player_id=player_id, season=season, effective_to=None)
+            .first()
+        )
+
+        if current_record:
+            if current_record.team_abbr == team_abbr:
+                # Same team, no change needed
+                return "no_change"
+            else:
+                # Different team - close current record and open new one
+                current_record.effective_to = effective_date
+
+                new_record = PlayerTeamHistory(
+                    player_id=player_id,
+                    team_abbr=team_abbr,
+                    season=season,
+                    effective_from=effective_date,
+                    effective_to=None,
+                )
+                session.add(new_record)
+                return "history_changed"
+        else:
+            # No current record - create new one
+            new_record = PlayerTeamHistory(
+                player_id=player_id,
+                team_abbr=team_abbr,
+                season=season,
+                effective_from=effective_date,
+                effective_to=None,
+            )
+            session.add(new_record)
+            return "inserted"
+
+    def get_player_current_team(
+        self, player_id: int, season: int
+    ) -> Optional[PlayerTeamHistory]:
+        """Get the current team assignment for a player in a season."""
+        with self.get_session() as session:
+            return (
+                session.query(PlayerTeamHistory)
+                .filter_by(player_id=player_id, season=season, effective_to=None)
+                .first()
+            )
+
+    def get_player_team_history(
+        self, player_id: int, season: Optional[int] = None
+    ) -> List[PlayerTeamHistory]:
+        """Get all team history for a player, optionally filtered by season."""
+        with self.get_session() as session:
+            query = session.query(PlayerTeamHistory).filter_by(player_id=player_id)
+
+            if season:
+                query = query.filter_by(season=season)
+
+            return query.order_by(PlayerTeamHistory.effective_from).all()
+
+    def get_team_roster_by_abbr(
+        self, team_abbr: str, season: int
+    ) -> List[PlayerRecord]:
+        """Get current roster for a team by abbreviation."""
+        with self.get_session() as session:
+            # Get player IDs with current assignment to this team
+            player_ids = (
+                session.query(PlayerTeamHistory.player_id)
+                .filter_by(team_abbr=team_abbr.lower(), season=season, effective_to=None)
+                .all()
+            )
+
+            if not player_ids:
+                return []
+
+            player_id_list = [p[0] for p in player_ids]
+            return (
+                session.query(PlayerRecord)
+                .filter(PlayerRecord.player_id.in_(player_id_list))
+                .all()
+            )
+
+    def count_players(self) -> int:
+        """Count total players in database."""
+        with self.get_session() as session:
+            return session.query(PlayerRecord).count()
+
+    def count_player_team_history(self, season: Optional[int] = None) -> int:
+        """Count team history records, optionally filtered by season."""
+        with self.get_session() as session:
+            query = session.query(PlayerTeamHistory)
+            if season:
+                query = query.filter_by(season=season)
+            return query.count()
+
+    def get_player_by_id(self, player_id: int) -> Optional[PlayerRecord]:
+        """Get player by ID."""
+        with self.get_session() as session:
+            return session.query(PlayerRecord).filter_by(player_id=player_id).first()

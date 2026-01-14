@@ -348,3 +348,27 @@ class StatPalClient:
         except Exception as e:
             logger.error(f"Failed to fetch standings: {e}")
             raise
+
+    def get_roster_by_abbr(self, team_abbr: str, use_cache: bool = True) -> Dict[str, Any]:
+        """
+        Get team roster by team abbreviation.
+
+        Args:
+            team_abbr: Team abbreviation (e.g., "bos", "lal")
+            use_cache: Whether to use caching (default True)
+
+        Returns:
+            Raw API response containing roster data.
+            Expected structure: {"players": [...]} or {"roster": [...]}
+            Each player expected to have: id/player_id, full_name/first_name+last_name,
+            position, age, salary (nullable)
+
+        Raises:
+            Exception: If API request fails
+        """
+        try:
+            data = self._make_request(f"rosters/{team_abbr.lower()}", use_cache=use_cache)
+            return data
+        except Exception as e:
+            logger.error(f"Failed to fetch roster for {team_abbr}: {e}")
+            raise
