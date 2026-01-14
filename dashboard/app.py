@@ -10,6 +10,7 @@ import pandas as pd
 from datetime import datetime, timedelta
 import sys
 from pathlib import Path
+from typing import cast
 
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -64,10 +65,10 @@ def main():
             # Display predictions in a table
             pred_data = []
             for pred in predictions:
-                game = db_repo.get_game(pred.game_id)
+                game = db_repo.get_game(cast(int, pred.game_id))
                 if game:
-                    home_team = db_repo.get_team(game.home_team_id)
-                    away_team = db_repo.get_team(game.away_team_id)
+                    home_team = db_repo.get_team(cast(int, game.home_team_id))
+                    away_team = db_repo.get_team(cast(int, game.away_team_id))
                     
                     pred_data.append({
                         "Game": f"{away_team.abbreviation if away_team else game.away_team_id} @ {home_team.abbreviation if home_team else game.home_team_id}",
@@ -107,7 +108,7 @@ def main():
         if teams:
             team_data = []
             for team in teams:
-                elo = elo_engine.get_team_rating(team.team_id, current_season)
+                elo = elo_engine.get_team_rating(cast(int, team.team_id), current_season)
                 team_data.append({
                     "Team": team.name,
                     "Abbr": team.abbreviation,

@@ -287,3 +287,18 @@ class StatPalClient:
         except Exception as e:
             logger.error(f"Failed to fetch player stats for {player_id}: {e}")
             return []
+
+    def get_season_schedule(self) -> Dict[str, Any]:
+        """
+        Get full season schedule and results.
+
+        Returns:
+            Raw API response containing all season games.
+            Response structure: scores.tournament.match[]
+        """
+        try:
+            data = self._make_request("season-schedule", use_cache=True)
+            return data
+        except Exception as e:
+            logger.error(f"Failed to fetch season schedule: {e}")
+            return {}
