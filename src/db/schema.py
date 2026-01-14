@@ -3,7 +3,6 @@ Database schema definitions using SQLAlchemy ORM.
 """
 
 from datetime import datetime
-from typing import Optional
 
 from sqlalchemy import (
     Column,
@@ -110,6 +109,67 @@ class EloRating(Base):
     __table_args__ = (
         Index("ix_elo_team_season", "team_id", "season"),
         Index("ix_elo_updated", "updated_at"),
+    )
+
+
+class StandingRecord(Base):
+    """Team standings table.
+
+    Stores daily snapshots of team standings including:
+    - Overall and conference rankings
+    - Win/loss records (total, home, away)
+    - Conference and division info
+    - Form indicators (last_10, streak)
+    """
+
+    __tablename__ = "standings"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    team_id = Column(Integer, ForeignKey("teams.team_id"), nullable=False)
+    season = Column(Integer, nullable=False)
+    snapshot_date = Column(DateTime, nullable=False)
+
+    # Rankings
+    rank_overall = Column(Integer)  # League-wide rank (1-30)
+    rank_conference = Column(Integer)  # Conference rank (1-15)
+
+    # Conference and Division
+    conference = Column(String(10), nullable=False)  # "East" or "West"
+    division = Column(String(50), nullable=False)  # e.g., "Atlantic", "Pacific"
+
+    # Win/Loss records
+    wins = Column(Integer, nullable=False, default=0)
+    losses = Column(Integer, nullable=False, default=0)
+    win_pct = Column(Float)  # Calculated win percentage
+    games_behind = Column(Float)  # Games behind conference leader
+
+    # Home/Away records
+    home_wins = Column(Integer, default=0)
+    home_losses = Column(Integer, default=0)
+    away_wins = Column(Integer, default=0)
+    away_losses = Column(Integer, default=0)
+
+    # Form indicators
+    last_10_wins = Column(Integer, default=0)  # Wins in last 10 games
+    last_10_losses = Column(Integer, default=0)  # Losses in last 10 games
+    streak_type = Column(String(1))  # "W" for win streak, "L" for loss streak
+    streak_length = Column(Integer, default=0)  # Length of current streak
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        # Unique constraint: one record per team per season per date
+        Index(
+            "ix_standings_team_season_date",
+            "team_id",
+            "season",
+            "snapshot_date",
+            unique=True,
+        ),
+        Index("ix_standings_season", "season"),
+        Index("ix_standings_conference", "conference"),
+        Index("ix_standings_snapshot_date", "snapshot_date"),
     )
 
 
