@@ -30,12 +30,35 @@
 
 ## Non-negotiables
 - Do NOT silently change dataset semantics or labels. If label definition changes, document it in docs/ and update tests.
-- Prefer small, testable commits. Don’t mix refactors with feature changes unless necessary.
-- Before proposing “smart” model upgrades, first create a baseline that is:
+- Prefer small, testable commits. Don't mix refactors with feature changes unless necessary.
+- Before proposing "smart" model upgrades, first create a baseline that is:
   - reproducible
   - logged (metrics)
   - has train/val split logic documented
 - Any new dependency: explain why, and keep it minimal.
+
+## Testing Requirements (MANDATORY)
+**Every code change MUST include corresponding pytest tests.**
+
+### Rules
+1. **기능 변경 시 반드시 관련 pytest를 추가/수정해야 한다.**
+2. **Acceptance Criteria(AC) 항목마다 최소 1개의 테스트 케이스가 있어야 한다.**
+3. **테스트가 필요 없는 경우(문서만 변경 등), PR/커밋 메시지에 `NO_TESTS_NEEDED:` 사유를 명시해야 한다.**
+
+### Test File Convention
+- 테스트 파일 위치: `tests/` 디렉토리
+- 파일명: `test_<module_name>.py`
+- 함수명: `test_<behavior_description>`
+
+### What to Test
+- 새로운 함수/클래스 → 단위 테스트
+- API 엔드포인트 → 통합 테스트
+- 데이터 처리 로직 → 입출력 검증 테스트
+- 에러 핸들링 → 예외 케이스 테스트
+
+### CI Enforcement
+- GitHub Actions에서 `src/` 코드 변경 시 `tests/` 변경이 없으면 **PR이 실패**한다.
+- 이 규칙은 Branch Protection으로 강제되므로, 테스트 없이는 merge 불가.
 
 ## Commands (edit to match this repo)
 ### Setup

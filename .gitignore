@@ -137,3 +137,5 @@ models/
 cache/
 logs/
 *.log
+
+# Temporary files

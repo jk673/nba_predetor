@@ -302,3 +302,27 @@ class StatPalClient:
         except Exception as e:
             logger.error(f"Failed to fetch season schedule: {e}")
             return {}
+
+    def get_daily_games(self, day_offset: str, use_cache: bool = False) -> Dict[str, Any]:
+        """
+        Get games for a specific day offset.
+
+        Args:
+            day_offset: Day offset token (e.g., "d-1" for yesterday, "d-7" for 7 days ago)
+                       Valid range: d-7 to d7
+            use_cache: Whether to use caching (default False for fresh data)
+
+        Returns:
+            Raw API response containing games for the specified day.
+            Response structure: scores.tournament.match[]
+        """
+        # Validate day_offset format
+        if not day_offset.startswith("d"):
+            raise ValueError(f"Invalid day_offset format: {day_offset}. Expected 'd-N' or 'dN'")
+
+        try:
+            data = self._make_request(f"daily/{day_offset}", use_cache=use_cache)
+            return data
+        except Exception as e:
+            logger.error(f"Failed to fetch daily games for {day_offset}: {e}")
+            raise

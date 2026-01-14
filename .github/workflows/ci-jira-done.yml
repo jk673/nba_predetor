@@ -2,11 +2,12 @@ name: CI and Jira Done on Success
 
 on:
   pull_request:
-    types: [closed]
+    types: [opened, synchronize, reopened, ready_for_review, closed]
 
 jobs:
-  test-and-jira:
-    if: github.event.pull_request.merged == true
+  # Run tests on every PR update (required for merge)
+  test:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
 
     steps:
@@ -22,11 +23,19 @@ jobs:
           python -m pip install -U pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           if [ -f pyproject.toml ]; then pip install -e .; fi
-          pip install pytest
+          pip install pytest pytest-cov
 
       - name: Run tests
         run: |
-          pytest -q
+          pytest -q --tb=short
+
+  # Transition Jira issue when PR is merged
+  jira-transition:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Extract Jira issue key from PR title
         id: issue

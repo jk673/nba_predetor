@@ -1,0 +1,76 @@
+name: Require Tests When Code Changes
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+jobs:
+  require-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed files
+        id: diff
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "${{ github.base_ref }}" --depth=1
+          CHANGED="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
+          echo "$CHANGED"
+          {
+            echo "changed<<EOF"
+            echo "$CHANGED"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Enforce tests when code changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHANGED="${{ steps.diff.outputs.changed }}"
+
+          # Check for NO_TESTS_NEEDED in PR title or body
+          PR_TITLE="${{ github.event.pull_request.title }}"
+          PR_BODY="${{ github.event.pull_request.body }}"
+
+          if echo "$PR_TITLE $PR_BODY" | grep -q "NO_TESTS_NEEDED:"; then
+            echo "✅ NO_TESTS_NEEDED found in PR - skipping test requirement check"
+            exit 0
+          fi
+
+          # "코드 변경"으로 볼 경로들 (src/, scripts/ 내 .py 파일)
+          CODE_CHANGED="$(echo "$CHANGED" | grep -E '^(src/|scripts/).+\.py$' || true)"
+
+          # 테스트 파일 변경 여부
+          TEST_CHANGED="$(echo "$CHANGED" | grep -E '^tests/.+\.py$' || true)"
+
+          # 문서만 변경된 경우 (예외 허용)
+          DOCS_ONLY="$(echo "$CHANGED" | grep -vE '\.(md|rst|txt|yml|yaml|json|toml|ini|cfg)$' || true)"
+
+          if [[ -z "$DOCS_ONLY" ]]; then
+            echo "✅ Only documentation/config files changed - no tests required"
+            exit 0
+          fi
+
+          if [[ -n "$CODE_CHANGED" && -z "$TEST_CHANGED" ]]; then
+            echo "❌ Code changed but no tests changed."
+            echo ""
+            echo "Changed code files:"
+            echo "$CODE_CHANGED"
+            echo ""
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "Fix options:"
+            echo "  1. Add/modify pytest tests under tests/"
+            echo "  2. Add 'NO_TESTS_NEEDED: <reason>' to PR title or body"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            exit 1
+          fi
+
+          echo "✅ Test requirement check passed"
+          if [[ -n "$TEST_CHANGED" ]]; then
+            echo "Changed test files:"
+            echo "$TEST_CHANGED"
+          fi
