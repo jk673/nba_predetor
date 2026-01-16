@@ -169,7 +169,7 @@ STATPAL_API_KEY=your-uuid4-access-key
 - [[2. Accessing the API]] - 첫 API 호출
 - [[3. Environmental Setup]] - Python/Node.js/PHP 설정
 - [[4. Making and Handling API Requests]] - 요청 및 저장
-- [[Error Handling & Troubleshooting]] - 에러 처리
+- [[5. Error Handling & Troubleshooting]] - 에러 처리
 
 ---
 

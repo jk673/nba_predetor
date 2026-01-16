@@ -155,6 +155,9 @@ atl bos cha chi cle dal den det gs hou ind lac lal mem mia mil min nj no ny okc 
 - 429 에러 시 exponential backoff 적용
 
 ### 상세 문서
-- **API 치트시트**: [[STATPAL_API]] (루트 폴더)
-- **엔드포인트 상세**: `StatPal API/Features Included/` 폴더
-- **Quick Start**: `StatPal API/Quick Start Guide/` 폴더
+StatPal API 관련 작업 시 아래 문서를 참조하세요:
+- **API 치트시트**: `STATPAL_API.md` (루트 폴더)
+- **Quick Start Guide**: `STATPAL_API/Quick_Start_Guide/` 폴더
+- **API 엔드포인트 상세**: `STATPAL_API/Features_Included/` 폴더
+
+> **Claude Code 지시**: StatPal API를 활용하는 코드 작성 시, 위 폴더의 마크다운 파일을 Read 도구로 읽어서 정확한 API 스펙(엔드포인트, 응답 구조, 에러 처리 등)을 확인하세요.
