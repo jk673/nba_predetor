@@ -42,11 +42,16 @@ include = ["src*"]
 
 [tool.black]
 line-length = 100
-target-version = ['py39']
+target-version = ["py312"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py312"
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.format]
+quote-style = "double"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
