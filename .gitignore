@@ -139,3 +139,7 @@ logs/
 *.log
 
 # Temporary files
+
+
+# LLM Prompts
+promp*
