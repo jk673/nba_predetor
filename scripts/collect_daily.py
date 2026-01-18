@@ -27,6 +27,7 @@ from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
 from src.statpal.client import StatPalClient
+from src.utils.hashing import generate_deterministic_id, generate_game_id
 
 load_dotenv()
 
@@ -220,20 +221,18 @@ class DailyCollector:
                 logger.warning(f"Failed to parse date {date_str}: {e}")
                 return None
 
-            # Get match_id
+            # Generate deterministic game_id from match_id or create from date+teams
             match_id = match.get("match_id") or match.get("id")
-            if match_id:
-                try:
-                    game_id = int(match_id)
-                except (ValueError, TypeError):
-                    game_id = abs(hash(f"{date_str}_{home_name}_{away_name}")) % 10000000
-            else:
-                game_id = abs(hash(f"{date_str}_{home_name}_{away_name}")) % 10000000
+            game_id = generate_game_id(
+                date_str=date_str,
+                home_team=home_name,
+                away_team=away_name,
+                match_id=match_id,
+            )
 
             # Parse status
             raw_status = match.get("status", "")
             status = normalize_status(raw_status)
-            is_completed = is_game_finished(raw_status)
 
             # Parse scores
             home_score = parse_score(home.get("totalscore"))
@@ -247,12 +246,13 @@ class DailyCollector:
                 "game_id": game_id,
                 "home_team_id": home_team_id,
                 "away_team_id": away_team_id,
-                "game_date": game_date,
+                "game_date": game_date.date(),
                 "season": get_season_from_date(game_date),
                 "home_team_score": home_score,
                 "away_team_score": away_score,
                 "status": status,
-                "is_completed": is_completed,
+                "is_completed": is_game_finished(status),
+                "venue": match.get("venue") or match.get("stadium"),
             }
 
         except Exception as e:
@@ -262,13 +262,19 @@ class DailyCollector:
 
     def _ensure_team_exists(self, team_name: str, team_api_id: str | None = None) -> int:
         """Ensure team exists in database and return its ID."""
-        # Simple hash-based ID generation
-        if team_api_id:
-            try:
-                return int(team_api_id)
-            except (ValueError, TypeError):
-                pass
-        return abs(hash(team_name)) % 1000000
+        team_id = str(team_api_id) if team_api_id else team_name[:3].lower()
+
+        if self.repo:
+            existing = self.repo.get_team(team_id)
+            if not existing:
+                abbr = team_name[:3].upper()
+                existing = self.repo.upsert_team(
+                    {"team_id": team_id, "name": team_name, "abbreviation": abbr}
+                )
+            return existing.id
+
+        # Fallback for dry-run mode: use deterministic hash
+        return generate_deterministic_id(team_name, max_value=1_000_000)
 
     def _should_upsert(self, game_data: dict) -> tuple[bool, str]:
         """
@@ -277,7 +283,7 @@ class DailyCollector:
         Returns:
             Tuple of (should_upsert, action) where action is "insert", "update", or "skip"
         """
-        if not game_data["is_completed"]:
+        if not is_game_finished(game_data["status"]):
             return False, "skip_not_finished"
 
         if self.dry_run or not self.repo:
@@ -289,11 +295,13 @@ class DailyCollector:
             return True, "insert"
 
         # Check if we need to update (scores changed or status changed)
+        # Use legacy field names from parsed data, compare with ORM hybrid properties
+        home_score = game_data.get("home_team_score") or game_data.get("home_score")
+        away_score = game_data.get("away_team_score") or game_data.get("away_score")
         if (
-            existing.home_team_score != game_data["home_team_score"]
-            or existing.away_team_score != game_data["away_team_score"]
+            existing.home_score != home_score
+            or existing.away_score != away_score
             or existing.status != game_data["status"]
-            or not existing.is_completed
         ):
             return True, "update"
 

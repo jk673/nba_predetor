@@ -11,3 +11,7 @@ max_cost_usd = 100
 
 [[mcp_servers]]
 name = "atlassian"
+
+
+[ui]
+default = "vscode"

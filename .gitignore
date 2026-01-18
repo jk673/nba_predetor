@@ -143,4 +143,5 @@ logs/
 
 
 # LLM Prompts
-promp*
+prmopt
+prompt*
