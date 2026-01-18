@@ -1,0 +1,112 @@
+// NBA11-13: Core Schema (DBML)
+// =============================================
+// Use dbdiagram.io to visualize this schema.
+// SQLite-compatible types, IDs are INTEGER PKs
+// API IDs stored separately as TEXT.
+
+Project NBA_Predictor_Core {
+  database_type: 'SQLite'
+  Note: '''
+    Core schema for NBA prediction system.
+    Required tables: teams, players, games, player_stats, injuries, standings
+  '''
+}
+
+Table teams {
+  id integer [pk, note: 'Primary key - internal ID']
+  team_id varchar(50) [unique, not null, note: 'StatPal API team ID']
+  name varchar(100) [not null]
+  abbreviation varchar(10)
+  conference varchar(20)
+  division varchar(50)
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+  updated_at datetime [default: `CURRENT_TIMESTAMP`]
+}
+
+Table players {
+  id integer [pk, note: 'Primary key - internal ID']
+  player_id varchar(50) [unique, not null, note: 'StatPal API player ID']
+  team_id integer [ref: > teams.id, note: 'Current team FK']
+  name varchar(100) [not null]
+  position varchar(20)
+  jersey_number varchar(10)
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+  updated_at datetime [default: `CURRENT_TIMESTAMP`]
+}
+
+Table games {
+  id integer [pk, note: 'Primary key - internal ID']
+  game_id varchar(50) [unique, not null, note: 'StatPal API game ID']
+  date date [not null]
+  season integer [not null]
+  home_team_id integer [not null, ref: > teams.id]
+  away_team_id integer [not null, ref: > teams.id]
+  home_score integer
+  away_score integer
+  status varchar(50)
+  venue varchar(100)
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+  updated_at datetime [default: `CURRENT_TIMESTAMP`]
+}
+
+Table player_stats {
+  id integer [pk, note: 'Primary key - internal ID']
+  player_id integer [not null, ref: > players.id]
+  game_id integer [not null, ref: > games.id]
+  team_id integer [not null, ref: > teams.id]
+  minutes_played real
+  points integer
+  rebounds integer
+  assists integer
+  steals integer
+  blocks integer
+  turnovers integer
+  fouls integer
+  fg_made integer
+  fg_attempted integer
+  three_pt_made integer
+  three_pt_attempted integer
+  ft_made integer
+  ft_attempted integer
+  plus_minus integer
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (player_id, game_id) [unique, name: 'uq_player_stats_player_game']
+  }
+}
+
+Table injuries {
+  id integer [pk, note: 'Primary key - internal ID']
+  player_id integer [not null, ref: > players.id]
+  team_id integer [not null, ref: > teams.id]
+  injury_type varchar(50) [not null, note: 'injury, suspension, rest']
+  description varchar(255)
+  status varchar(50) [note: 'out, questionable, doubtful, day_to_day']
+  start_date date
+  expected_return_date date
+  end_date date
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+  updated_at datetime [default: `CURRENT_TIMESTAMP`]
+}
+
+Table standings {
+  id integer [pk, note: 'Primary key - internal ID']
+  team_id integer [not null, ref: > teams.id]
+  season integer [not null]
+  date date [not null]
+  wins integer [default: 0]
+  losses integer [default: 0]
+  win_pct real
+  games_behind real
+  home_record varchar(20)
+  away_record varchar(20)
+  conference_record varchar(20)
+  division_record varchar(20)
+  streak varchar(20)
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (team_id, season, date) [unique, name: 'uq_standings_team_season_date']
+  }
+}

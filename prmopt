@@ -1,5 +1,0 @@
-아래 Acceptance Crieteria를 모두 만족하는지 확인해줘.
-
-1  선수별 PPG, APG, RPG, MPG, FG%, 3P% 등 저장
-2  "Game" / "Shooting" 카테고리 모두 파싱
-3 시즌 누적 스탯 기준
