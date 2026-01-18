@@ -2,10 +2,11 @@
 Tests for database operations.
 """
 
-import pytest
 from datetime import datetime
+
+import pytest
+
 from src.db.repository import DatabaseRepository
-from src.db.schema import TeamRecord
 
 
 @pytest.fixture

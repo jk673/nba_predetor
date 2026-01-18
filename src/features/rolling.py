@@ -3,10 +3,8 @@ Rolling statistics feature extraction.
 """
 
 import logging
-from typing import Optional, List
 
 from ..db.repository import DatabaseRepository
-from ..db.schema import GameRecord
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +16,7 @@ class RollingStatsExtractor:
     Calculates recent form and performance trends.
     """
 
-    def __init__(self, db_repo: Optional[DatabaseRepository] = None):
+    def __init__(self, db_repo: DatabaseRepository | None = None):
         """
         Initialize rolling stats extractor.
 

@@ -2,19 +2,17 @@
 Elo rating engine for NBA teams.
 """
 
-import os
 import logging
-from typing import Dict, Optional
-from datetime import datetime
+import os
 
 from dotenv import load_dotenv
 
+from ..db.repository import DatabaseRepository
 from .calculator import (
-    calculate_win_probability,
     calculate_elo_change,
+    calculate_win_probability,
     margin_of_victory_multiplier,
 )
-from ..db.repository import DatabaseRepository
 
 load_dotenv()
 
@@ -34,7 +32,7 @@ class EloEngine:
 
     def __init__(
         self,
-        db_repo: Optional[DatabaseRepository] = None,
+        db_repo: DatabaseRepository | None = None,
         initial_rating: float = 1500.0,
         k_factor: float = 20.0,
         home_advantage: float = 100.0,
@@ -58,7 +56,7 @@ class EloEngine:
         self.use_mov = use_mov
 
         # In-memory cache of current ratings
-        self._ratings_cache: Dict[tuple, float] = {}
+        self._ratings_cache: dict[tuple, float] = {}
 
     def get_team_rating(self, team_id: int, season: int) -> float:
         """
@@ -131,7 +129,7 @@ class EloEngine:
         home_score: int,
         away_score: int,
         season: int,
-        game_id: Optional[int] = None,
+        game_id: int | None = None,
     ) -> tuple[float, float]:
         """
         Update Elo ratings after a game.

@@ -11,18 +11,18 @@ Tests cover:
 7. Full backfill flow with mocked API
 """
 
-import pytest
 from datetime import datetime
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import patch
+
+import pytest
 
 from scripts.backfill_schedule import (
-    normalize_status,
-    is_game_completed,
-    parse_score,
-    get_season_from_date,
-    SeasonBackfiller,
-    STATUS_NORMALIZATION,
     TEAM_NAME_TO_ABBR,
+    SeasonBackfiller,
+    get_season_from_date,
+    is_game_completed,
+    normalize_status,
+    parse_score,
 )
 
 
@@ -313,16 +313,36 @@ class TestSeasonBackfiller:
     def test_team_name_mapping_exists(self):
         """Test that all 30 NBA teams have abbreviation mappings."""
         expected_teams = [
-            "Atlanta Hawks", "Boston Celtics", "Brooklyn Nets",
-            "Charlotte Hornets", "Chicago Bulls", "Cleveland Cavaliers",
-            "Dallas Mavericks", "Denver Nuggets", "Detroit Pistons",
-            "Golden State Warriors", "Houston Rockets", "Indiana Pacers",
-            "LA Clippers", "Los Angeles Lakers", "Memphis Grizzlies",
-            "Miami Heat", "Milwaukee Bucks", "Minnesota Timberwolves",
-            "New Orleans Pelicans", "New York Knicks", "Oklahoma City Thunder",
-            "Orlando Magic", "Philadelphia 76ers", "Phoenix Suns",
-            "Portland Trail Blazers", "San Antonio Spurs", "Sacramento Kings",
-            "Toronto Raptors", "Utah Jazz", "Washington Wizards",
+            "Atlanta Hawks",
+            "Boston Celtics",
+            "Brooklyn Nets",
+            "Charlotte Hornets",
+            "Chicago Bulls",
+            "Cleveland Cavaliers",
+            "Dallas Mavericks",
+            "Denver Nuggets",
+            "Detroit Pistons",
+            "Golden State Warriors",
+            "Houston Rockets",
+            "Indiana Pacers",
+            "LA Clippers",
+            "Los Angeles Lakers",
+            "Memphis Grizzlies",
+            "Miami Heat",
+            "Milwaukee Bucks",
+            "Minnesota Timberwolves",
+            "New Orleans Pelicans",
+            "New York Knicks",
+            "Oklahoma City Thunder",
+            "Orlando Magic",
+            "Philadelphia 76ers",
+            "Phoenix Suns",
+            "Portland Trail Blazers",
+            "San Antonio Spurs",
+            "Sacramento Kings",
+            "Toronto Raptors",
+            "Utah Jazz",
+            "Washington Wizards",
         ]
 
         for team in expected_teams:

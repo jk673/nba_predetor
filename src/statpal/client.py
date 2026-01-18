@@ -27,6 +27,170 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 
+def _extract_player_id(player: dict[str, Any]) -> int | None:
+    """Extract player ID from player dict."""
+    player_id = player.get("id") or player.get("player_id")
+    if player_id is None:
+        return None
+    try:
+        return int(player_id)
+    except (ValueError, TypeError):
+        return None
+
+
+def _extract_player_name(player: dict[str, Any]) -> str | None:
+    """Extract player name from player dict."""
+    name = player.get("full_name") or player.get("name")
+    if not name:
+        first = player.get("first_name", "")
+        last = player.get("last_name", "")
+        name = f"{first} {last}".strip()
+    return name if name else None
+
+
+def _to_float(value: Any) -> float | None:
+    """Convert value to float, return None if invalid."""
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def _to_int(value: Any) -> int | None:
+    """Convert value to int, return None if invalid."""
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def _to_pct(value: Any) -> float | None:
+    """Convert percentage value to decimal (0-1 range)."""
+    if value is None:
+        return None
+    try:
+        val = float(value)
+        if val > 1:
+            val = val / 100
+        return val
+    except (ValueError, TypeError):
+        return None
+
+
+def _parse_minutes(value: Any) -> float | None:
+    """Parse minutes, handling time format (32:15)."""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, str) and ":" in value:
+            parts = value.split(":")
+            minutes = float(parts[0])
+            seconds = float(parts[1]) if len(parts) > 1 else 0
+            return minutes + seconds / 60
+        return float(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def parse_player_identity(player_data: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    Parse player identity information from API response.
+
+    Args:
+        player_data: Raw player data
+
+    Returns:
+        Dict with player_id, player_name or None if essential fields missing
+    """
+    player_id = _extract_player_id(player_data)
+    if player_id is None:
+        return None
+
+    player_name = _extract_player_name(player_data)
+    if not player_name:
+        return None
+
+    return {
+        "player_id": player_id,
+        "player_name": player_name,
+    }
+
+
+def parse_game_stats(player_data: dict[str, Any]) -> dict[str, Any]:
+    """
+    Parse Game category statistics from API response.
+
+    Extracts: PPG, APG, RPG, MPG, games_played, SPG, BPG, TOPG
+
+    Args:
+        player_data: Raw player data from Game category
+
+    Returns:
+        Dict with parsed game stats
+    """
+    stats: dict[str, Any] = {}
+
+    stats["ppg"] = _to_float(player_data.get("points_per_game") or player_data.get("ppg"))
+    stats["apg"] = _to_float(player_data.get("assists_per_game") or player_data.get("apg"))
+    stats["rpg"] = _to_float(player_data.get("rebounds_per_game") or player_data.get("rpg"))
+    stats["mpg"] = _parse_minutes(
+        player_data.get("minutes") or player_data.get("mpg") or player_data.get("minutes_per_game")
+    )
+    stats["games_played"] = _to_int(
+        player_data.get("games_played") or player_data.get("games") or player_data.get("gp")
+    )
+
+    stats["spg"] = _to_float(player_data.get("steals_per_game") or player_data.get("spg"))
+    stats["bpg"] = _to_float(player_data.get("blocks_per_game") or player_data.get("bpg"))
+    stats["topg"] = _to_float(player_data.get("turnovers_per_game") or player_data.get("topg"))
+
+    return {k: v for k, v in stats.items() if v is not None}
+
+
+def parse_shooting_stats(player_data: dict[str, Any]) -> dict[str, Any]:
+    """
+    Parse Shooting category statistics from API response.
+
+    Extracts: FG%, 3P%, FT%
+
+    Args:
+        player_data: Raw player data from Shooting category
+
+    Returns:
+        Dict with parsed shooting stats
+    """
+    stats: dict[str, Any] = {}
+
+    fg_pct = (
+        player_data.get("field_goal_pct")
+        or player_data.get("fg_pct")
+        or player_data.get("fg%")
+        or player_data.get("field_goal_percentage")
+    )
+    three_p_pct = (
+        player_data.get("three_point_pct")
+        or player_data.get("three_p_pct")
+        or player_data.get("3p%")
+        or player_data.get("three_point_percentage")
+    )
+    ft_pct = (
+        player_data.get("free_throw_pct")
+        or player_data.get("ft_pct")
+        or player_data.get("ft%")
+        or player_data.get("free_throw_percentage")
+    )
+
+    stats["fg_pct"] = _to_pct(fg_pct)
+    stats["three_p_pct"] = _to_pct(three_p_pct)
+    stats["ft_pct"] = _to_pct(ft_pct)
+
+    return {k: v for k, v in stats.items() if v is not None}
+
+
 class StatPalClient:
     """
     StatPal API client with retry/backoff mechanism and caching support.
@@ -428,14 +592,14 @@ class StatPalClient:
         season: int,
         team_abbr: str | None = None,
         use_cache: bool = True,
-        rate_limit_seconds: float = 0.5,
+        rate_limit_seconds: float = 6.0,
         max_retries: int = 2,
         per_team_callback: Any | None = None,
     ) -> list[dict[str, Any]]:
         """
         Fetch player season cumulative stats.
 
-        Retrieves PPG, APG, RPG, MPG, FG%, 3P% for players.
+        Retrieves PPG, APG, RPG, MPG, FG%, 3P%, FT% and select per-game stats.
         If team_abbr is provided, fetches only that team.
         Otherwise, fetches all 30 teams.
 
@@ -443,7 +607,7 @@ class StatPalClient:
             season: NBA season year (e.g., 2024)
             team_abbr: Optional team abbreviation to filter (e.g., "bos")
             use_cache: Whether to use caching
-            rate_limit_seconds: Seconds to wait between team API calls (default 0.5)
+            rate_limit_seconds: Seconds to wait between team API calls (default 6)
             max_retries: Maximum retries per team on failure (default 2)
             per_team_callback: Optional callback function(team_abbr, player_stats_list)
                               called after each team is fetched. When provided, enables
@@ -452,7 +616,8 @@ class StatPalClient:
         Returns:
             List of player stats dicts ready for upsert, each containing:
             - player_id, player_name, team_abbr, season
-            - ppg, apg, rpg, mpg, fg_pct, three_p_pct (nullable floats)
+            - ppg, apg, rpg, mpg, fg_pct, three_p_pct, ft_pct (nullable floats)
+            - spg, bpg, topg, games_played (nullable)
             Note: Returns empty list if per_team_callback is provided (streaming mode).
         """
         from src.teams import get_team_abbreviations
@@ -522,6 +687,25 @@ class StatPalClient:
             logger.warning(f"Failed teams: {', '.join(failed_teams_list)}")
 
         return all_player_stats
+
+    def parse_team_stats_response(
+        self,
+        response: dict[str, Any],
+        team_abbr: str,
+        season: int,
+    ) -> list[dict[str, Any]]:
+        """
+        Public wrapper for team stats response parsing.
+
+        Args:
+            response: Raw API response from team-stats endpoint
+            team_abbr: Team abbreviation
+            season: NBA season year
+
+        Returns:
+            List of player stats dicts ready for upsert
+        """
+        return self._parse_team_stats_response(response, team_abbr, season)
 
     def _parse_team_stats_response(
         self,
@@ -610,7 +794,8 @@ class StatPalClient:
         """
         Parse Game category statistics.
 
-        Extracts: player_id, player_name, PPG, APG, RPG, MPG, games_played
+        Extracts: player_id, player_name, PPG, APG, RPG, MPG, games_played,
+              SPG, BPG, TOPG
 
         Args:
             players: List of player data from Game category
@@ -623,26 +808,16 @@ class StatPalClient:
 
         for player in players:
             try:
-                player_id = self._extract_player_id(player)
-                if player_id is None:
-                    logger.debug(f"  [{team_abbr.upper()}] Skipping player: no ID found")
+                identity = parse_player_identity(player)
+                if not identity:
+                    logger.debug(f"  [{team_abbr.upper()}] Skipping player: missing ID or name")
                     continue
 
-                player_name = self._extract_player_name(player)
-                if not player_name:
-                    logger.debug(
-                        f"  [{team_abbr.upper()}] Skipping player {player_id}: no name found"
-                    )
-                    continue
-
+                stats = parse_game_stats(player)
+                player_id = identity["player_id"]
                 result[player_id] = {
-                    "player_id": player_id,
-                    "player_name": player_name,
-                    "ppg": self._to_float(player.get("points_per_game") or player.get("ppg")),
-                    "apg": self._to_float(player.get("assists_per_game") or player.get("apg")),
-                    "rpg": self._to_float(player.get("rebounds_per_game") or player.get("rpg")),
-                    "mpg": self._parse_minutes(player.get("minutes") or player.get("mpg")),
-                    "games_played": self._to_int(player.get("games_played") or player.get("gp")),
+                    **identity,
+                    **stats,
                 }
             except Exception as e:
                 player_id_str = player.get("id") or player.get("player_id") or "unknown"
@@ -662,7 +837,7 @@ class StatPalClient:
         """
         Parse Shooting category statistics.
 
-        Extracts: player_id, player_name, FG%, 3P%
+        Extracts: player_id, player_name, FG%, 3P%, FT%
 
         Args:
             players: List of player data from Shooting category
@@ -675,37 +850,21 @@ class StatPalClient:
 
         for player in players:
             try:
-                player_id = self._extract_player_id(player)
+                player_id = _extract_player_id(player)
                 if player_id is None:
                     continue
 
-                fg_pct = self._to_pct(player.get("field_goal_pct") or player.get("fg_pct"))
-                three_p_pct = self._to_pct(
-                    player.get("three_point_pct") or player.get("three_p_pct")
-                )
+                stats = parse_shooting_stats(player)
+                player_name = _extract_player_name(player)
 
-                # Log if percentage values couldn't be parsed
-                raw_fg = player.get("field_goal_pct") or player.get("fg_pct")
-                raw_3p = player.get("three_point_pct") or player.get("three_p_pct")
-
-                if raw_fg is not None and fg_pct is None:
-                    logger.debug(
-                        f"  [{team_abbr.upper()}] Player {player_id}: "
-                        f"Could not parse FG% from '{raw_fg}'"
-                    )
-                if raw_3p is not None and three_p_pct is None:
-                    logger.debug(
-                        f"  [{team_abbr.upper()}] Player {player_id}: "
-                        f"Could not parse 3P% from '{raw_3p}'"
-                    )
-
-                player_name = self._extract_player_name(player)
-                result[player_id] = {
+                entry = {
                     "player_id": player_id,
-                    "player_name": player_name,
-                    "fg_pct": fg_pct,
-                    "three_p_pct": three_p_pct,
+                    **stats,
                 }
+                if player_name:
+                    entry["player_name"] = player_name
+
+                result[player_id] = entry
             except Exception as e:
                 player_id_str = player.get("id") or player.get("player_id") or "unknown"
                 logger.warning(
@@ -718,64 +877,24 @@ class StatPalClient:
 
     def _extract_player_id(self, player: dict[str, Any]) -> int | None:
         """Extract player ID from player dict."""
-        player_id = player.get("id") or player.get("player_id")
-        if player_id is None:
-            return None
-        try:
-            return int(player_id)
-        except (ValueError, TypeError):
-            return None
+        return _extract_player_id(player)
 
     def _extract_player_name(self, player: dict[str, Any]) -> str | None:
         """Extract player name from player dict."""
-        name = player.get("full_name") or player.get("name")
-        if not name:
-            first = player.get("first_name", "")
-            last = player.get("last_name", "")
-            name = f"{first} {last}".strip()
-        return name if name else None
+        return _extract_player_name(player)
 
     def _to_float(self, value: Any) -> float | None:
         """Convert value to float, return None if invalid."""
-        if value is None:
-            return None
-        try:
-            return float(value)
-        except (ValueError, TypeError):
-            return None
+        return _to_float(value)
 
     def _to_int(self, value: Any) -> int | None:
         """Convert value to int, return None if invalid."""
-        if value is None:
-            return None
-        try:
-            return int(value)
-        except (ValueError, TypeError):
-            return None
+        return _to_int(value)
 
     def _to_pct(self, value: Any) -> float | None:
         """Convert percentage value to decimal (0-1 range)."""
-        if value is None:
-            return None
-        try:
-            val = float(value)
-            # Convert from percentage (45.5) to decimal (0.455) if > 1
-            if val > 1:
-                val = val / 100
-            return val
-        except (ValueError, TypeError):
-            return None
+        return _to_pct(value)
 
     def _parse_minutes(self, value: Any) -> float | None:
         """Parse minutes, handling time format (32:15)."""
-        if value is None:
-            return None
-        try:
-            if isinstance(value, str) and ":" in value:
-                parts = value.split(":")
-                minutes = float(parts[0])
-                seconds = float(parts[1]) if len(parts) > 1 else 0
-                return minutes + seconds / 60
-            return float(value)
-        except (ValueError, TypeError):
-            return None
+        return _parse_minutes(value)

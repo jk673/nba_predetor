@@ -2,10 +2,9 @@
 Tests for Elo rating calculations.
 """
 
-import pytest
 from src.elo.calculator import (
-    calculate_win_probability,
     calculate_elo_change,
+    calculate_win_probability,
     margin_of_victory_multiplier,
 )
 

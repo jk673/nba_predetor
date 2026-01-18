@@ -3,6 +3,6 @@ StatPal API client module with retry/backoff, caching, and environment configura
 """
 
 from .client import StatPalClient
-from .models import Game, Team, Player, PlayerStats
+from .models import Game, Player, PlayerStats, Team
 
 __all__ = ["StatPalClient", "Game", "Team", "Player", "PlayerStats"]

@@ -3,7 +3,6 @@ Head-to-head (H2H) matchup feature extraction.
 """
 
 import logging
-from typing import Optional
 
 from ..db.repository import DatabaseRepository
 
@@ -17,7 +16,7 @@ class HeadToHeadExtractor:
     Analyzes historical performance between specific team pairs.
     """
 
-    def __init__(self, db_repo: Optional[DatabaseRepository] = None):
+    def __init__(self, db_repo: DatabaseRepository | None = None):
         """
         Initialize H2H feature extractor.
 

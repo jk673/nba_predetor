@@ -31,15 +31,15 @@ import logging
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, date
-from typing import Dict, List, Optional, Any
+from datetime import date, datetime
+from typing import Any
 
 import requests
 from dotenv import load_dotenv
 
-from src.statpal.client import StatPalClient
 from src.db.repository import DatabaseRepository
-from src.teams import get_team_abbreviations, get_team_name, TEAM_FULL_NAMES
+from src.statpal.client import StatPalClient
+from src.teams import TEAM_FULL_NAMES, get_team_abbreviations, get_team_name
 from src.utils.rate_limiter import RateLimiter
 
 load_dotenv()
@@ -71,7 +71,7 @@ STATUS_NORMALIZATION = {
 }
 
 
-def normalize_status(raw_status: Optional[str]) -> str:
+def normalize_status(raw_status: str | None) -> str:
     """
     Normalize injury status to one of two values: "Sidelined" or "GTD".
 
@@ -118,8 +118,8 @@ class IngestionStats:
     total_injuries_updated: int = 0
     total_injuries_resolved: int = 0
     total_errors: int = 0
-    team_stats: Dict[str, TeamIngestionStats] = field(default_factory=dict)
-    error_details: List[str] = field(default_factory=list)
+    team_stats: dict[str, TeamIngestionStats] = field(default_factory=dict)
+    error_details: list[str] = field(default_factory=list)
 
     def add_team_stats(self, stats: TeamIngestionStats) -> None:
         """Add stats for a team."""
@@ -131,7 +131,7 @@ class IngestionStats:
         self.total_injuries_resolved += stats.injuries_resolved
         self.total_errors += stats.errors
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
         return {
             "total_teams": self.total_teams,
@@ -173,7 +173,7 @@ def get_current_season() -> int:
         return today.year - 1
 
 
-def parse_injury_data(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def parse_injury_data(raw: dict[str, Any]) -> dict[str, Any] | None:
     """
     Parse raw API response into injury data dict.
 
@@ -238,7 +238,7 @@ def parse_injury_data(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
-def generate_mock_injuries(team_abbr: str) -> Dict[str, Any]:
+def generate_mock_injuries(team_abbr: str) -> dict[str, Any]:
     """
     Generate mock injury data for testing.
 
@@ -249,11 +249,7 @@ def generate_mock_injuries(team_abbr: str) -> Dict[str, Any]:
         Mock injury response
     """
     # Generate 2-4 mock injuries per team
-    team_idx = (
-        list(TEAM_FULL_NAMES.keys()).index(team_abbr)
-        if team_abbr in TEAM_FULL_NAMES
-        else 0
-    )
+    team_idx = list(TEAM_FULL_NAMES.keys()).index(team_abbr) if team_abbr in TEAM_FULL_NAMES else 0
     base_id = team_idx * 100 + 500  # Offset from players
 
     statuses = ["Out", "Questionable", "GTD", "Doubtful"]
@@ -285,7 +281,7 @@ class InjuryIngester:
         dry_run: bool = False,
         interval_seconds: float = 360.0,
         use_mock: bool = False,
-        notify_webhook: Optional[str] = None,
+        notify_webhook: str | None = None,
     ):
         """
         Initialize injury ingester.
@@ -310,7 +306,7 @@ class InjuryIngester:
         self.stats = IngestionStats()
         self._notification_sent = False
 
-    def _fetch_injuries(self, team_abbr: str) -> List[Dict[str, Any]]:
+    def _fetch_injuries(self, team_abbr: str) -> list[dict[str, Any]]:
         """
         Fetch injuries for a team.
 
@@ -492,9 +488,7 @@ class InjuryIngester:
 
 def main():
     """Main entry point for injury ingestion CLI."""
-    parser = argparse.ArgumentParser(
-        description="Ingest NBA injury reports from StatPal API"
-    )
+    parser = argparse.ArgumentParser(description="Ingest NBA injury reports from StatPal API")
     parser.add_argument(
         "--season",
         type=int,

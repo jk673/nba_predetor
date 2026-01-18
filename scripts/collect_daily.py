@@ -20,13 +20,13 @@ import os
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, List, Optional, Any
+from typing import Any
 
 import requests
 from dotenv import load_dotenv
 
-from src.statpal.client import StatPalClient
 from src.db.repository import DatabaseRepository
+from src.statpal.client import StatPalClient
 
 load_dotenv()
 
@@ -38,16 +38,18 @@ logger = logging.getLogger(__name__)
 
 
 # Status values that indicate a completed game
-COMPLETED_STATUSES = frozenset({
-    "Finished",
-    "FT",
-    "Final",
-    "Ended",
-    "After Over Time",
-    "AOT",
-    "After OT",
-    "OT",
-})
+COMPLETED_STATUSES = frozenset(
+    {
+        "Finished",
+        "FT",
+        "Final",
+        "Ended",
+        "After Over Time",
+        "AOT",
+        "After OT",
+        "OT",
+    }
+)
 
 
 @dataclass
@@ -60,9 +62,9 @@ class CollectionStats:
     skipped_existing: int = 0
     skipped_not_finished: int = 0
     errors: int = 0
-    day_stats: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    day_stats: dict[str, dict[str, int]] = field(default_factory=dict)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert stats to dictionary for logging."""
         return {
             "total_fetched": self.total_fetched,
@@ -88,23 +90,29 @@ class CollectionStats:
         logger.info("-" * 60)
         logger.info("Per-day breakdown:")
         for day, stats in sorted(self.day_stats.items()):
-            logger.info(f"  {day}: fetched={stats.get('fetched', 0)}, "
-                       f"inserted={stats.get('inserted', 0)}, "
-                       f"updated={stats.get('updated', 0)}")
+            logger.info(
+                f"  {day}: fetched={stats.get('fetched', 0)}, "
+                f"inserted={stats.get('inserted', 0)}, "
+                f"updated={stats.get('updated', 0)}"
+            )
         logger.info("=" * 60)
 
         # Structured JSON log for machine parsing
         logger.info(f"STATS_JSON: {json.dumps(self.to_dict())}")
 
 
-def normalize_status(raw_status: Optional[str]) -> str:
+def normalize_status(raw_status: str | None) -> str:
     """Normalize game status to standard values."""
     if not raw_status:
         return "Unknown"
 
     # Direct match
     if raw_status in COMPLETED_STATUSES:
-        return "Finished" if raw_status not in {"After Over Time", "AOT", "After OT", "OT"} else "After Over Time"
+        return (
+            "Finished"
+            if raw_status not in {"After Over Time", "AOT", "After OT", "OT"}
+            else "After Over Time"
+        )
 
     # Case-insensitive check
     raw_lower = raw_status.lower()
@@ -122,7 +130,7 @@ def is_game_finished(status: str) -> bool:
     return normalized in ("Finished", "After Over Time")
 
 
-def parse_score(score_value: Optional[str]) -> Optional[int]:
+def parse_score(score_value: str | None) -> int | None:
     """Parse score from API response."""
     if score_value is None or score_value == "" or score_value == "-":
         return None
@@ -149,7 +157,7 @@ class DailyCollector:
     def __init__(
         self,
         dry_run: bool = False,
-        notify_webhook: Optional[str] = None,
+        notify_webhook: str | None = None,
         days: int = 7,
     ):
         """
@@ -169,11 +177,11 @@ class DailyCollector:
         self.stats = CollectionStats()
         self._notification_sent = False  # Prevent duplicate notifications
 
-    def _get_day_offsets(self) -> List[str]:
+    def _get_day_offsets(self) -> list[str]:
         """Get the list of day offsets to process based on configured days."""
         return [f"d-{i}" for i in range(1, self.days + 1)]
 
-    def _parse_match(self, match: Dict, day_offset: str) -> Optional[Dict]:
+    def _parse_match(self, match: dict, day_offset: str) -> dict | None:
         """
         Parse a match from API response into game record format.
 
@@ -252,7 +260,7 @@ class DailyCollector:
             self.stats.errors += 1
             return None
 
-    def _ensure_team_exists(self, team_name: str, team_api_id: Optional[str] = None) -> int:
+    def _ensure_team_exists(self, team_name: str, team_api_id: str | None = None) -> int:
         """Ensure team exists in database and return its ID."""
         # Simple hash-based ID generation
         if team_api_id:
@@ -262,7 +270,7 @@ class DailyCollector:
                 pass
         return abs(hash(team_name)) % 1000000
 
-    def _should_upsert(self, game_data: Dict) -> tuple[bool, str]:
+    def _should_upsert(self, game_data: dict) -> tuple[bool, str]:
         """
         Determine if a game should be upserted.
 
@@ -281,15 +289,17 @@ class DailyCollector:
             return True, "insert"
 
         # Check if we need to update (scores changed or status changed)
-        if (existing.home_team_score != game_data["home_team_score"] or
-            existing.away_team_score != game_data["away_team_score"] or
-            existing.status != game_data["status"] or
-            not existing.is_completed):
+        if (
+            existing.home_team_score != game_data["home_team_score"]
+            or existing.away_team_score != game_data["away_team_score"]
+            or existing.status != game_data["status"]
+            or not existing.is_completed
+        ):
             return True, "update"
 
         return False, "skip_existing"
 
-    def collect_day(self, day_offset: str) -> Dict[str, int]:
+    def collect_day(self, day_offset: str) -> dict[str, int]:
         """
         Collect games for a specific day offset.
 
@@ -306,9 +316,7 @@ class DailyCollector:
             response = self.client.get_daily_games(day_offset, use_cache=False)
 
             # Extract matches
-            matches = (
-                response.get("scores", {}).get("tournament", {}).get("match", [])
-            )
+            matches = response.get("scores", {}).get("tournament", {}).get("match", [])
             if not matches:
                 matches = response.get("matches", [])
 
@@ -405,8 +413,8 @@ class DailyCollector:
         try:
             payload = {
                 "text": f":warning: *NBA Daily Collection Failed*\n"
-                       f"```\n{error_message}\n```\n"
-                       f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
+                f"```\n{error_message}\n```\n"
+                f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
             }
 
             response = requests.post(
@@ -427,9 +435,7 @@ class DailyCollector:
 
 def main():
     """Main entry point for daily collection script."""
-    parser = argparse.ArgumentParser(
-        description="Collect daily NBA match results from StatPal API"
-    )
+    parser = argparse.ArgumentParser(description="Collect daily NBA match results from StatPal API")
     parser.add_argument(
         "--days",
         type=int,

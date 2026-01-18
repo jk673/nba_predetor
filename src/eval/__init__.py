@@ -4,9 +4,9 @@ Evaluation metrics for NBA predictions.
 
 from .metrics import (
     calculate_accuracy,
-    calculate_log_loss,
     calculate_brier_score,
     calculate_calibration,
+    calculate_log_loss,
     evaluate_predictions,
 )
 

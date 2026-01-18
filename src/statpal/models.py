@@ -3,7 +3,7 @@ StatPal API data models using Pydantic.
 """
 
 from datetime import datetime
-from typing import Optional
+
 from pydantic import BaseModel
 
 
@@ -14,8 +14,8 @@ class Team(BaseModel):
     name: str
     abbreviation: str
     city: str
-    conference: Optional[str] = None
-    division: Optional[str] = None
+    conference: str | None = None
+    division: str | None = None
 
 
 class Player(BaseModel):
@@ -23,11 +23,11 @@ class Player(BaseModel):
 
     player_id: int
     name: str
-    team_id: Optional[int] = None
-    position: Optional[str] = None
-    jersey_number: Optional[int] = None
+    team_id: int | None = None
+    position: str | None = None
+    jersey_number: int | None = None
     is_injured: bool = False
-    injury_status: Optional[str] = None
+    injury_status: str | None = None
 
 
 class PlayerStats(BaseModel):
@@ -58,12 +58,12 @@ class Game(BaseModel):
     away_team_id: int
     game_date: datetime
     season: int
-    home_team_score: Optional[int] = None
-    away_team_score: Optional[int] = None
-    status: Optional[str] = None  # e.g., "Finished", "After Over Time", "Not Started"
+    home_team_score: int | None = None
+    away_team_score: int | None = None
+    status: str | None = None  # e.g., "Finished", "After Over Time", "Not Started"
     is_completed: bool = False
-    home_team: Optional[Team] = None
-    away_team: Optional[Team] = None
+    home_team: Team | None = None
+    away_team: Team | None = None
 
 
 class TeamStanding(BaseModel):
@@ -78,11 +78,11 @@ class TeamStanding(BaseModel):
 
     team_id: int
     team_name: str
-    team_abbreviation: Optional[str] = None
+    team_abbreviation: str | None = None
 
     # Rankings
-    rank_overall: Optional[int] = None
-    rank_conference: Optional[int] = None
+    rank_overall: int | None = None
+    rank_conference: int | None = None
 
     # Conference and Division
     conference: str  # "East" or "West"
@@ -91,8 +91,8 @@ class TeamStanding(BaseModel):
     # Win/Loss records
     wins: int = 0
     losses: int = 0
-    win_pct: Optional[float] = None
-    games_behind: Optional[float] = None
+    win_pct: float | None = None
+    games_behind: float | None = None
 
     # Home/Away records
     home_wins: int = 0
@@ -103,7 +103,5 @@ class TeamStanding(BaseModel):
     # Form indicators
     last_10_wins: int = 0
     last_10_losses: int = 0
-    streak_type: Optional[str] = None  # "W" or "L"
+    streak_type: str | None = None  # "W" or "L"
     streak_length: int = 0
-
-

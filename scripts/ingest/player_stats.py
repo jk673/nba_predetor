@@ -22,7 +22,7 @@ Usage:
 
 Schedule:
     Designed to run daily via cron or GitHub Actions.
-    Total runtime with default interval: ~15 minutes (30 teams * 0.5s spacing)
+    Total runtime with default interval: ~3 minutes (30 teams * 6s spacing)
 """
 
 import argparse
@@ -145,197 +145,6 @@ def get_current_season() -> int:
         return today.year - 1
 
 
-def parse_game_stats(player_data: dict[str, Any]) -> dict[str, Any]:
-    """
-    Parse Game category statistics from API response.
-
-    Extracts: PPG, APG, RPG, MPG, games_played
-
-    Args:
-        player_data: Raw player data from Game category
-
-    Returns:
-        Dict with parsed game stats
-    """
-    stats = {}
-
-    # Points Per Game
-    ppg = player_data.get("points_per_game") or player_data.get("ppg")
-    if ppg is not None:
-        try:
-            stats["ppg"] = float(ppg)
-        except (ValueError, TypeError):
-            pass
-
-    # Assists Per Game
-    apg = player_data.get("assists_per_game") or player_data.get("apg")
-    if apg is not None:
-        try:
-            stats["apg"] = float(apg)
-        except (ValueError, TypeError):
-            pass
-
-    # Rebounds Per Game
-    rpg = player_data.get("rebounds_per_game") or player_data.get("rpg")
-    if rpg is not None:
-        try:
-            stats["rpg"] = float(rpg)
-        except (ValueError, TypeError):
-            pass
-
-    # Minutes Per Game
-    mpg = (
-        player_data.get("minutes") or player_data.get("mpg") or player_data.get("minutes_per_game")
-    )
-    if mpg is not None:
-        try:
-            # Handle "32:15" format
-            if isinstance(mpg, str) and ":" in mpg:
-                parts = mpg.split(":")
-                minutes = float(parts[0])
-                seconds = float(parts[1]) if len(parts) > 1 else 0
-                mpg = minutes + seconds / 60
-            stats["mpg"] = float(mpg)
-        except (ValueError, TypeError):
-            pass
-
-    # Games Played
-    games = player_data.get("games_played") or player_data.get("games") or player_data.get("gp")
-    if games is not None:
-        try:
-            stats["games_played"] = int(games)
-        except (ValueError, TypeError):
-            pass
-
-    # Additional stats if available
-    spg = player_data.get("steals_per_game") or player_data.get("spg")
-    if spg is not None:
-        try:
-            stats["spg"] = float(spg)
-        except (ValueError, TypeError):
-            pass
-
-    bpg = player_data.get("blocks_per_game") or player_data.get("bpg")
-    if bpg is not None:
-        try:
-            stats["bpg"] = float(bpg)
-        except (ValueError, TypeError):
-            pass
-
-    topg = player_data.get("turnovers_per_game") or player_data.get("topg")
-    if topg is not None:
-        try:
-            stats["topg"] = float(topg)
-        except (ValueError, TypeError):
-            pass
-
-    return stats
-
-
-def parse_shooting_stats(player_data: dict[str, Any]) -> dict[str, Any]:
-    """
-    Parse Shooting category statistics from API response.
-
-    Extracts: FG%, 3P%, FT%
-
-    Args:
-        player_data: Raw player data from Shooting category
-
-    Returns:
-        Dict with parsed shooting stats
-    """
-    stats = {}
-
-    # Field Goal Percentage
-    fg_pct = (
-        player_data.get("field_goal_pct")
-        or player_data.get("fg_pct")
-        or player_data.get("fg%")
-        or player_data.get("field_goal_percentage")
-    )
-    if fg_pct is not None:
-        try:
-            fg_val = float(fg_pct)
-            # Convert from percentage (45.5) to decimal (0.455) if needed
-            if fg_val > 1:
-                fg_val = fg_val / 100
-            stats["fg_pct"] = fg_val
-        except (ValueError, TypeError):
-            pass
-
-    # 3-Point Percentage
-    three_p_pct = (
-        player_data.get("three_point_pct")
-        or player_data.get("three_p_pct")
-        or player_data.get("3p%")
-        or player_data.get("three_point_percentage")
-    )
-    if three_p_pct is not None:
-        try:
-            three_val = float(three_p_pct)
-            # Convert from percentage to decimal if needed
-            if three_val > 1:
-                three_val = three_val / 100
-            stats["three_p_pct"] = three_val
-        except (ValueError, TypeError):
-            pass
-
-    # Free Throw Percentage
-    ft_pct = (
-        player_data.get("free_throw_pct")
-        or player_data.get("ft_pct")
-        or player_data.get("ft%")
-        or player_data.get("free_throw_percentage")
-    )
-    if ft_pct is not None:
-        try:
-            ft_val = float(ft_pct)
-            if ft_val > 1:
-                ft_val = ft_val / 100
-            stats["ft_pct"] = ft_val
-        except (ValueError, TypeError):
-            pass
-
-    return stats
-
-
-def parse_player_identity(player_data: dict[str, Any]) -> dict[str, Any] | None:
-    """
-    Parse player identity information from API response.
-
-    Args:
-        player_data: Raw player data
-
-    Returns:
-        Dict with player_id, player_name or None if essential fields missing
-    """
-    # Extract player_id (required)
-    player_id = player_data.get("id") or player_data.get("player_id")
-    if player_id is None:
-        return None
-
-    try:
-        player_id = int(player_id)
-    except (ValueError, TypeError):
-        return None
-
-    # Extract name (required)
-    name = player_data.get("full_name")
-    if not name:
-        first = player_data.get("first_name", "")
-        last = player_data.get("last_name", "")
-        name = f"{first} {last}".strip()
-    if not name:
-        name = player_data.get("name", "")
-    if not name:
-        return None
-
-    return {
-        "player_id": player_id,
-        "player_name": name,
-    }
-
-
 def generate_mock_team_stats(team_abbr: str) -> dict[str, Any]:
     """
     Generate mock team stats data for testing.
@@ -399,7 +208,7 @@ class PlayerStatsIngester:
         self,
         season: int,
         dry_run: bool = False,
-        interval_seconds: float = 0.5,
+        interval_seconds: float = 6.0,
         use_mock: bool = False,
         notify_webhook: str | None = None,
     ):
@@ -409,7 +218,7 @@ class PlayerStatsIngester:
         Args:
             season: NBA season year
             dry_run: If True, don't write to database
-            interval_seconds: Seconds between API calls (default 0.5)
+            interval_seconds: Seconds between API calls (default 360)
             use_mock: If True, use mock data instead of API
             notify_webhook: Webhook URL for failure notifications
         """
@@ -440,54 +249,6 @@ class PlayerStatsIngester:
         else:
             return self.client.get_team_stats_by_abbr(team_abbr, use_cache=False)
 
-    def _merge_player_stats(
-        self,
-        game_stats_list: list[dict[str, Any]],
-        shooting_stats_list: list[dict[str, Any]],
-    ) -> dict[int, dict[str, Any]]:
-        """
-        Merge Game and Shooting stats by player_id.
-
-        Args:
-            game_stats_list: List of players with game stats
-            shooting_stats_list: List of players with shooting stats
-
-        Returns:
-            Dict mapping player_id to merged stats
-        """
-        merged: dict[int, dict[str, Any]] = {}
-
-        # Process Game category
-        for player in game_stats_list:
-            identity = parse_player_identity(player)
-            if not identity:
-                continue
-
-            player_id = identity["player_id"]
-            merged[player_id] = {
-                **identity,
-                **parse_game_stats(player),
-            }
-
-        # Process Shooting category and merge
-        for player in shooting_stats_list:
-            identity = parse_player_identity(player)
-            if not identity:
-                continue
-
-            player_id = identity["player_id"]
-            shooting_stats = parse_shooting_stats(player)
-
-            if player_id in merged:
-                merged[player_id].update(shooting_stats)
-            else:
-                merged[player_id] = {
-                    **identity,
-                    **shooting_stats,
-                }
-
-        return merged
-
     def _ingest_team(self, team_abbr: str) -> TeamStatsIngestionStats:
         """
         Ingest stats for a single team.
@@ -506,54 +267,25 @@ class PlayerStatsIngester:
         try:
             response = self._fetch_team_stats(team_abbr)
 
-            # Extract categories from response
-            categories = response.get("statistics", {}).get("category", [])
-
-            game_players = []
-            shooting_players = []
-
-            for category in categories:
-                cat_name = category.get("name", "").lower()
-                players = category.get("player", [])
-
-                if cat_name == "game":
-                    game_players = players
-                elif cat_name == "shooting":
-                    shooting_players = players
-
-            logger.info(
-                f"  Found {len(game_players)} game stats, {len(shooting_players)} shooting stats"
+            player_stats_list = self.client.parse_team_stats_response(
+                response, team_abbr, self.season
             )
+            stats.players_fetched = len(player_stats_list)
 
-            # Merge stats by player
-            merged_stats = self._merge_player_stats(game_players, shooting_players)
-            stats.players_fetched = len(merged_stats)
-
-            logger.info(f"  Merged to {len(merged_stats)} unique players")
+            logger.info(f"  Parsed {len(player_stats_list)} players")
 
             # Upsert each player's stats
-            for player_id, player_stats in merged_stats.items():
+            for player_stats in player_stats_list:
+                player_id = player_stats.get("player_id")
                 if not player_stats.get("player_name"):
                     logger.warning(f"  Skipping player {player_id} - no name")
                     stats.errors += 1
                     continue
 
                 stats_data = {
-                    "player_id": player_id,
-                    "player_name": player_stats["player_name"],
-                    "team_abbr": team_abbr,
+                    **player_stats,
+                    "team_abbr": team_abbr.lower(),
                     "season": self.season,
-                    "ppg": player_stats.get("ppg"),
-                    "apg": player_stats.get("apg"),
-                    "rpg": player_stats.get("rpg"),
-                    "mpg": player_stats.get("mpg"),
-                    "games_played": player_stats.get("games_played"),
-                    "fg_pct": player_stats.get("fg_pct"),
-                    "three_p_pct": player_stats.get("three_p_pct"),
-                    "spg": player_stats.get("spg"),
-                    "bpg": player_stats.get("bpg"),
-                    "topg": player_stats.get("topg"),
-                    "ft_pct": player_stats.get("ft_pct"),
                 }
 
                 if not self.dry_run and self.repo:
@@ -678,8 +410,8 @@ def main():
     parser.add_argument(
         "--interval-seconds",
         type=float,
-        default=0.5,
-        help="Seconds between API calls (default: 0.5)",
+        default=6.0,
+        help="Seconds between API calls (default: 6)",
     )
     parser.add_argument(
         "--notify-on-failure",

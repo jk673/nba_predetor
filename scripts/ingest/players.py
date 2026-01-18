@@ -30,15 +30,15 @@ import logging
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, date
-from typing import Dict, List, Optional, Any
+from datetime import date, datetime
+from typing import Any
 
 import requests
 from dotenv import load_dotenv
 
-from src.statpal.client import StatPalClient
 from src.db.repository import DatabaseRepository
-from src.teams import get_team_abbreviations, get_team_name, TEAM_FULL_NAMES
+from src.statpal.client import StatPalClient
+from src.teams import TEAM_FULL_NAMES, get_team_abbreviations, get_team_name
 from src.utils.rate_limiter import RateLimiter
 
 load_dotenv()
@@ -72,8 +72,8 @@ class IngestionStats:
     total_players_updated: int = 0
     total_history_changed: int = 0
     total_errors: int = 0
-    team_stats: Dict[str, TeamIngestionStats] = field(default_factory=dict)
-    error_details: List[str] = field(default_factory=list)
+    team_stats: dict[str, TeamIngestionStats] = field(default_factory=dict)
+    error_details: list[str] = field(default_factory=list)
 
     def add_team_stats(self, stats: TeamIngestionStats) -> None:
         """Add stats for a team."""
@@ -85,7 +85,7 @@ class IngestionStats:
         self.total_history_changed += stats.history_changed
         self.total_errors += stats.errors
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
         return {
             "total_teams": self.total_teams,
@@ -127,7 +127,7 @@ def get_current_season() -> int:
         return today.year - 1
 
 
-def parse_player_data(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def parse_player_data(raw: dict[str, Any]) -> dict[str, Any] | None:
     """
     Parse raw API response into player data dict.
 
@@ -191,7 +191,7 @@ def parse_player_data(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
-def generate_mock_roster(team_abbr: str) -> Dict[str, Any]:
+def generate_mock_roster(team_abbr: str) -> dict[str, Any]:
     """
     Generate mock roster data for testing.
 
@@ -209,13 +209,15 @@ def generate_mock_roster(team_abbr: str) -> Dict[str, Any]:
     players = []
 
     for i in range(15):
-        players.append({
-            "id": base_id + i + 1,
-            "full_name": f"Player {base_id + i + 1}",
-            "position": positions[i % 5],
-            "age": 22 + (i % 10),
-            "salary": 1000000 + (i * 500000) if i < 10 else None,  # Some have null salary
-        })
+        players.append(
+            {
+                "id": base_id + i + 1,
+                "full_name": f"Player {base_id + i + 1}",
+                "position": positions[i % 5],
+                "age": 22 + (i % 10),
+                "salary": 1000000 + (i * 500000) if i < 10 else None,  # Some have null salary
+            }
+        )
 
     return {"players": players}
 
@@ -229,7 +231,7 @@ class PlayerRosterIngester:
         dry_run: bool = False,
         interval_seconds: float = 360.0,
         use_mock: bool = False,
-        notify_webhook: Optional[str] = None,
+        notify_webhook: str | None = None,
     ):
         """
         Initialize player roster ingester.
@@ -254,7 +256,7 @@ class PlayerRosterIngester:
         self.stats = IngestionStats()
         self._notification_sent = False
 
-    def _fetch_roster(self, team_abbr: str) -> List[Dict[str, Any]]:
+    def _fetch_roster(self, team_abbr: str) -> list[dict[str, Any]]:
         """
         Fetch roster for a team.
 
@@ -391,8 +393,8 @@ class PlayerRosterIngester:
         try:
             payload = {
                 "text": f":warning: *Player Roster Ingestion Failed*\n"
-                       f"```\n{error_message}\n```\n"
-                       f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
+                f"```\n{error_message}\n```\n"
+                f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
             }
 
             response = requests.post(
@@ -413,9 +415,7 @@ class PlayerRosterIngester:
 
 def main():
     """Main entry point for player roster ingestion CLI."""
-    parser = argparse.ArgumentParser(
-        description="Ingest NBA player rosters from StatPal API"
-    )
+    parser = argparse.ArgumentParser(description="Ingest NBA player rosters from StatPal API")
     parser.add_argument(
         "--season",
         type=int,

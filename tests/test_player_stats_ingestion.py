@@ -20,12 +20,14 @@ from scripts.ingest.player_stats import (
     TeamStatsIngestionStats,
     generate_mock_team_stats,
     get_current_season,
+)
+from src.db.repository import DatabaseRepository
+from src.features.player_stats import get_default_season
+from src.statpal.client import (
     parse_game_stats,
     parse_player_identity,
     parse_shooting_stats,
 )
-from src.db.repository import DatabaseRepository
-from src.features.player_stats import get_default_season
 
 # Load environment variables for integration tests
 load_dotenv()
@@ -856,7 +858,7 @@ class TestStatPalAPIConnection:
             for key, value in parsed.items():
                 if value is not None:
                     assert isinstance(
-                        value, int, float
+                        value, int | float
                     ), f"{key} should be numeric, got {type(value)}"
 
 
@@ -1301,7 +1303,10 @@ class TestStatPalClientParsing:
         assert result[100]["three_p_pct"] == 0.385  # Converted to decimal
 
     def test_parse_shooting_category_handles_invalid_values(self):
-        """Test _parse_shooting_category handles invalid percentage values."""
+        """Test _parse_shooting_category handles invalid percentage values.
+
+        Invalid values are filtered out (not present in result), not stored as None.
+        """
         from src.statpal.client import StatPalClient
 
         client = StatPalClient()
@@ -1318,8 +1323,9 @@ class TestStatPalClientParsing:
         result = client._parse_shooting_category(players, "bos")
 
         assert 100 in result
-        assert result[100]["fg_pct"] is None
-        assert result[100]["three_p_pct"] is None
+        # Invalid/None values are filtered out, not stored as None
+        assert "fg_pct" not in result[100]
+        assert "three_p_pct" not in result[100]
 
 
 class TestFetchPlayerSeasonStats:
