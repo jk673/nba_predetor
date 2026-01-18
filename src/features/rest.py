@@ -3,8 +3,7 @@ Rest and back-to-back game feature extraction.
 """
 
 import logging
-from typing import Optional
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from ..db.repository import DatabaseRepository
 
@@ -18,7 +17,7 @@ class RestAdvantageExtractor:
     Analyzes days of rest and back-to-back game situations.
     """
 
-    def __init__(self, db_repo: Optional[DatabaseRepository] = None):
+    def __init__(self, db_repo: DatabaseRepository | None = None):
         """
         Initialize rest advantage extractor.
 

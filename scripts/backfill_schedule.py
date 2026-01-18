@@ -13,10 +13,9 @@ import argparse
 import logging
 import sys
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
 
-from src.statpal.client import StatPalClient
 from src.db.repository import DatabaseRepository
+from src.statpal.client import StatPalClient
 
 logging.basicConfig(
     level=logging.INFO,
@@ -26,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 # Team abbreviation to full name mapping for StatPal API
-TEAM_ABBR_MAP: Dict[str, str] = {
+TEAM_ABBR_MAP: dict[str, str] = {
     "atl": "Atlanta Hawks",
     "bos": "Boston Celtics",
     "bkn": "Brooklyn Nets",
@@ -67,7 +66,7 @@ TEAM_ABBR_MAP: Dict[str, str] = {
 }
 
 # Reverse mapping: team name -> abbreviation
-TEAM_NAME_TO_ABBR: Dict[str, str] = {
+TEAM_NAME_TO_ABBR: dict[str, str] = {
     "Atlanta Hawks": "atl",
     "Boston Celtics": "bos",
     "Brooklyn Nets": "bkn",
@@ -103,7 +102,7 @@ TEAM_NAME_TO_ABBR: Dict[str, str] = {
 
 
 # Status normalization mapping
-STATUS_NORMALIZATION: Dict[str, str] = {
+STATUS_NORMALIZATION: dict[str, str] = {
     # Completed statuses
     "Finished": "Finished",
     "FT": "Finished",
@@ -176,7 +175,7 @@ def is_game_completed(status: str) -> bool:
     return status in ("Finished", "After Over Time")
 
 
-def parse_score(score_value: Optional[str]) -> Optional[int]:
+def parse_score(score_value: str | None) -> int | None:
     """
     Parse score from API response.
 
@@ -239,9 +238,9 @@ class SeasonBackfiller:
         }
 
         # Team ID cache: team_name -> team_id
-        self._team_cache: Dict[str, int] = {}
+        self._team_cache: dict[str, int] = {}
 
-    def _ensure_team_exists(self, team_name: str, team_api_id: Optional[str] = None) -> int:
+    def _ensure_team_exists(self, team_name: str, team_api_id: str | None = None) -> int:
         """
         Ensure team exists in database and return its ID.
 
@@ -286,7 +285,7 @@ class SeasonBackfiller:
         self._team_cache[team_name] = team_id
         return team_id
 
-    def _parse_match(self, match: Dict) -> Optional[Dict]:
+    def _parse_match(self, match: dict) -> dict | None:
         """
         Parse a match from API response into game record format.
 
@@ -370,7 +369,7 @@ class SeasonBackfiller:
             self.stats["errors"] += 1
             return None
 
-    def fetch_and_store(self, target_season: Optional[int] = None) -> Tuple[int, int]:
+    def fetch_and_store(self, target_season: int | None = None) -> tuple[int, int]:
         """
         Fetch season schedule and store in database.
 
@@ -391,9 +390,7 @@ class SeasonBackfiller:
 
         # Extract matches from response
         # Response structure: scores.tournament.match[]
-        matches = (
-            response.get("scores", {}).get("tournament", {}).get("match", [])
-        )
+        matches = response.get("scores", {}).get("tournament", {}).get("match", [])
 
         if not matches:
             # Try alternative structure

@@ -30,14 +30,14 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, date
-from typing import Dict, List, Optional, Any, Tuple
+from datetime import date, datetime
+from typing import Any
 
 import requests
 from dotenv import load_dotenv
 
-from src.statpal.client import StatPalClient
 from src.db.repository import DatabaseRepository
+from src.statpal.client import StatPalClient
 
 load_dotenv()
 
@@ -79,9 +79,9 @@ class CollectionStats:
     teams_skipped: int = 0
     validation_errors: int = 0
     errors: int = 0
-    error_details: List[str] = field(default_factory=list)
+    error_details: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert stats to dictionary for logging."""
         return {
             "teams_fetched": self.teams_fetched,
@@ -115,7 +115,7 @@ class CollectionStats:
         logger.info(f"STATS_JSON: {json.dumps(self.to_dict())}")
 
 
-def normalize_conference(raw_conference: Optional[str]) -> Optional[str]:
+def normalize_conference(raw_conference: str | None) -> str | None:
     """Normalize conference name to 'East' or 'West'."""
     if not raw_conference:
         return None
@@ -135,7 +135,7 @@ def normalize_conference(raw_conference: Optional[str]) -> Optional[str]:
     return None
 
 
-def parse_record(record_str: Optional[str]) -> Tuple[int, int]:
+def parse_record(record_str: str | None) -> tuple[int, int]:
     """
     Parse a record string like '15-10' into wins and losses.
 
@@ -158,7 +158,7 @@ def parse_record(record_str: Optional[str]) -> Tuple[int, int]:
     return 0, 0
 
 
-def parse_streak(streak_str: Optional[str]) -> Tuple[Optional[str], int]:
+def parse_streak(streak_str: str | None) -> tuple[str | None, int]:
     """
     Parse streak string like 'W5' or 'L3' into type and length.
 
@@ -191,7 +191,7 @@ def parse_streak(streak_str: Optional[str]) -> Tuple[Optional[str], int]:
     return None, 0
 
 
-def parse_games_behind(gb_str: Optional[str]) -> Optional[float]:
+def parse_games_behind(gb_str: str | None) -> float | None:
     """Parse games behind value."""
     if not gb_str:
         return None
@@ -218,7 +218,7 @@ def get_current_season() -> int:
         return today.year - 1
 
 
-def generate_mock_standings() -> Dict[str, Any]:
+def generate_mock_standings() -> dict[str, Any]:
     """Generate mock standings data for testing without API access."""
     teams_data = [
         # Eastern Conference
@@ -259,21 +259,23 @@ def generate_mock_standings() -> Dict[str, Any]:
     for i, (name, abbr, conf, div) in enumerate(teams_data):
         wins = max(1, 30 - i)
         losses = max(1, 10 + i)
-        standings.append({
-            "team_id": i + 1,
-            "name": name,
-            "abbreviation": abbr,
-            "conference": conf,
-            "division": div,
-            "wins": wins,
-            "losses": losses,
-            "home": f"{wins // 2 + 2}-{losses // 2}",
-            "away": f"{wins // 2 - 2}-{losses // 2}",
-            "last_10": f"{min(7, 10 - i // 3)}-{max(3, i // 3)}",
-            "streak": "W3" if i % 3 == 0 else "L2",
-            "gb": "-" if i == 0 else str(i * 0.5),
-            "rank_conference": (i % 15) + 1,
-        })
+        standings.append(
+            {
+                "team_id": i + 1,
+                "name": name,
+                "abbreviation": abbr,
+                "conference": conf,
+                "division": div,
+                "wins": wins,
+                "losses": losses,
+                "home": f"{wins // 2 + 2}-{losses // 2}",
+                "away": f"{wins // 2 - 2}-{losses // 2}",
+                "last_10": f"{min(7, 10 - i // 3)}-{max(3, i // 3)}",
+                "streak": "W3" if i % 3 == 0 else "L2",
+                "gb": "-" if i == 0 else str(i * 0.5),
+                "rank_conference": (i % 15) + 1,
+            }
+        )
 
     return {"standings": standings}
 
@@ -284,7 +286,7 @@ class StandingsCollector:
     def __init__(
         self,
         dry_run: bool = False,
-        notify_webhook: Optional[str] = None,
+        notify_webhook: str | None = None,
         use_mock: bool = False,
     ):
         """
@@ -308,7 +310,7 @@ class StandingsCollector:
         self.snapshot_date = datetime.combine(date.today(), datetime.min.time())
         self.season = get_current_season()
 
-    def _validate_team_data(self, team_data: Dict) -> List[str]:
+    def _validate_team_data(self, team_data: dict) -> list[str]:
         """
         Validate team standing data.
 
@@ -350,7 +352,7 @@ class StandingsCollector:
 
         return errors
 
-    def _parse_team_standing(self, team: Dict, rank: int) -> Optional[Dict]:
+    def _parse_team_standing(self, team: dict, rank: int) -> dict | None:
         """
         Parse a team standing from API response into database format.
 
@@ -454,7 +456,7 @@ class StandingsCollector:
             self.stats.error_details.append(f"Parse error: {str(e)[:100]}")
             return None
 
-    def _extract_teams_from_response(self, response: Dict) -> List[Dict]:
+    def _extract_teams_from_response(self, response: dict) -> list[dict]:
         """
         Extract team standings from various API response formats.
 
@@ -496,7 +498,7 @@ class StandingsCollector:
 
         return teams
 
-    def _should_upsert(self, standing_data: Dict) -> Tuple[bool, str]:
+    def _should_upsert(self, standing_data: dict) -> tuple[bool, str]:
         """
         Determine if a standing should be upserted.
 
@@ -517,9 +519,18 @@ class StandingsCollector:
 
         # Check if data has changed
         fields_to_check = [
-            "wins", "losses", "rank_overall", "rank_conference",
-            "home_wins", "home_losses", "away_wins", "away_losses",
-            "last_10_wins", "last_10_losses", "streak_type", "streak_length",
+            "wins",
+            "losses",
+            "rank_overall",
+            "rank_conference",
+            "home_wins",
+            "home_losses",
+            "away_wins",
+            "away_losses",
+            "last_10_wins",
+            "last_10_losses",
+            "streak_type",
+            "streak_length",
         ]
 
         for field_name in fields_to_check:
@@ -581,7 +592,9 @@ class StandingsCollector:
                 validation_errors = self._validate_team_data(standing_data)
                 if validation_errors:
                     for error in validation_errors:
-                        logger.warning(f"Validation error for team {standing_data.get('team_id')}: {error}")
+                        logger.warning(
+                            f"Validation error for team {standing_data.get('team_id')}: {error}"
+                        )
                         self.stats.error_details.append(error)
                     self.stats.validation_errors += 1
                     continue
@@ -598,7 +611,9 @@ class StandingsCollector:
                     try:
                         self.repo.upsert_standing(standing_data)
                     except Exception as e:
-                        logger.error(f"Failed to upsert standing for team {standing_data['team_id']}: {e}")
+                        logger.error(
+                            f"Failed to upsert standing for team {standing_data['team_id']}: {e}"
+                        )
                         self.stats.errors += 1
                         self.stats.error_details.append(f"Upsert error: {str(e)[:100]}")
                         continue
@@ -641,8 +656,8 @@ class StandingsCollector:
         try:
             payload = {
                 "text": f":warning: *NBA Standings Collection Failed*\n"
-                       f"```\n{error_message}\n```\n"
-                       f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
+                f"```\n{error_message}\n```\n"
+                f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
             }
 
             response = requests.post(
@@ -663,9 +678,7 @@ class StandingsCollector:
 
 def main():
     """Main entry point for standings collection script."""
-    parser = argparse.ArgumentParser(
-        description="Collect NBA team standings from StatPal API"
-    )
+    parser = argparse.ArgumentParser(description="Collect NBA team standings from StatPal API")
     parser.add_argument(
         "--dry-run",
         action="store_true",

@@ -2,25 +2,25 @@
 Database repository pattern for data access.
 """
 
-import os
 import logging
-from typing import Optional, List
+import os
 from datetime import datetime
 
-from sqlalchemy import create_engine, desc
-from sqlalchemy.orm import sessionmaker, Session
 from dotenv import load_dotenv
+from sqlalchemy import create_engine, desc
+from sqlalchemy.orm import Session, sessionmaker
 
 from .schema import (
     Base,
-    GameRecord,
-    TeamRecord,
-    PlayerRecord,
-    PlayerTeamHistory,
     EloRating,
+    GameRecord,
+    InjuryRecord,
+    PlayerRecord,
+    PlayerSeasonStatsRecord,
+    PlayerTeamHistory,
     Prediction,
     StandingRecord,
-    InjuryRecord,
+    TeamRecord,
 )
 
 load_dotenv()
@@ -35,7 +35,7 @@ class DatabaseRepository:
     Provides clean interface for CRUD operations on NBA prediction data.
     """
 
-    def __init__(self, database_url: Optional[str] = None):
+    def __init__(self, database_url: str | None = None):
         """
         Initialize database repository.
 
@@ -74,12 +74,12 @@ class DatabaseRepository:
             session.refresh(team)
             return team
 
-    def get_team(self, team_id: int) -> Optional[TeamRecord]:
+    def get_team(self, team_id: int) -> TeamRecord | None:
         """Get team by ID."""
         with self.get_session() as session:
             return session.query(TeamRecord).filter_by(team_id=team_id).first()
 
-    def get_all_teams(self) -> List[TeamRecord]:
+    def get_all_teams(self) -> list[TeamRecord]:
         """Get all teams."""
         with self.get_session() as session:
             return session.query(TeamRecord).all()
@@ -101,17 +101,17 @@ class DatabaseRepository:
             session.refresh(game)
             return game
 
-    def get_game(self, game_id: int) -> Optional[GameRecord]:
+    def get_game(self, game_id: int) -> GameRecord | None:
         """Get game by ID."""
         with self.get_session() as session:
             return session.query(GameRecord).filter_by(game_id=game_id).first()
 
-    def get_games_by_date(self, game_date: datetime) -> List[GameRecord]:
+    def get_games_by_date(self, game_date: datetime) -> list[GameRecord]:
         """Get all games on a specific date."""
         with self.get_session() as session:
             return session.query(GameRecord).filter_by(game_date=game_date).all()
 
-    def get_team_games(self, team_id: int, season: Optional[int] = None) -> List[GameRecord]:
+    def get_team_games(self, team_id: int, season: int | None = None) -> list[GameRecord]:
         """Get all games for a team, optionally filtered by season."""
         with self.get_session() as session:
             query = session.query(GameRecord).filter(
@@ -143,12 +143,12 @@ class DatabaseRepository:
             session.refresh(player)
             return player
 
-    def get_team_players(self, team_id: int) -> List[PlayerRecord]:
+    def get_team_players(self, team_id: int) -> list[PlayerRecord]:
         """Get all players for a team."""
         with self.get_session() as session:
             return session.query(PlayerRecord).filter_by(team_id=team_id).all()
 
-    def get_injured_players(self, team_id: Optional[int] = None) -> List[PlayerRecord]:
+    def get_injured_players(self, team_id: int | None = None) -> list[PlayerRecord]:
         """Get injured players, optionally filtered by team."""
         with self.get_session() as session:
             query = session.query(PlayerRecord).filter_by(is_injured=True)
@@ -160,7 +160,7 @@ class DatabaseRepository:
 
     # Elo rating operations
     def save_elo_rating(
-        self, team_id: int, rating: float, season: int, game_id: Optional[int] = None
+        self, team_id: int, rating: float, season: int, game_id: int | None = None
     ) -> EloRating:
         """Save new Elo rating for a team."""
         with self.get_session() as session:
@@ -175,7 +175,7 @@ class DatabaseRepository:
             session.refresh(elo)
             return elo
 
-    def get_latest_elo(self, team_id: int, season: int) -> Optional[EloRating]:
+    def get_latest_elo(self, team_id: int, season: int) -> EloRating | None:
         """Get the most recent Elo rating for a team in a season."""
         with self.get_session() as session:
             return (
@@ -185,7 +185,7 @@ class DatabaseRepository:
                 .first()
             )
 
-    def get_team_elo_history(self, team_id: int, season: int) -> List[EloRating]:
+    def get_team_elo_history(self, team_id: int, season: int) -> list[EloRating]:
         """Get Elo rating history for a team in a season."""
         with self.get_session() as session:
             return (
@@ -205,12 +205,12 @@ class DatabaseRepository:
             session.refresh(prediction)
             return prediction
 
-    def get_predictions_by_game(self, game_id: int) -> List[Prediction]:
+    def get_predictions_by_game(self, game_id: int) -> list[Prediction]:
         """Get all predictions for a game."""
         with self.get_session() as session:
             return session.query(Prediction).filter_by(game_id=game_id).all()
 
-    def get_predictions_by_date(self, prediction_date: datetime) -> List[Prediction]:
+    def get_predictions_by_date(self, prediction_date: datetime) -> list[Prediction]:
         """Get all predictions made on a specific date."""
         with self.get_session() as session:
             return session.query(Prediction).filter_by(prediction_date=prediction_date).all()
@@ -254,8 +254,8 @@ class DatabaseRepository:
             return standing
 
     def get_standings_by_date(
-        self, snapshot_date: datetime, season: Optional[int] = None
-    ) -> List[StandingRecord]:
+        self, snapshot_date: datetime, season: int | None = None
+    ) -> list[StandingRecord]:
         """Get all standings for a specific snapshot date."""
         with self.get_session() as session:
             query = session.query(StandingRecord).filter_by(snapshot_date=snapshot_date)
@@ -266,8 +266,8 @@ class DatabaseRepository:
             return query.all()
 
     def get_team_standing(
-        self, team_id: int, season: int, snapshot_date: Optional[datetime] = None
-    ) -> Optional[StandingRecord]:
+        self, team_id: int, season: int, snapshot_date: datetime | None = None
+    ) -> StandingRecord | None:
         """Get standing for a specific team."""
         with self.get_session() as session:
             query = session.query(StandingRecord).filter_by(team_id=team_id, season=season)
@@ -279,7 +279,7 @@ class DatabaseRepository:
 
             return query.first()
 
-    def get_latest_standings(self, season: int) -> List[StandingRecord]:
+    def get_latest_standings(self, season: int) -> list[StandingRecord]:
         """Get the most recent standings for a season."""
         with self.get_session() as session:
             # Get the latest snapshot date for this season
@@ -315,7 +315,7 @@ class DatabaseRepository:
         player_data: dict,
         team_abbr: str,
         season: int,
-        effective_date: Optional[datetime] = None,
+        effective_date: datetime | None = None,
     ) -> tuple:
         """
         Insert or update player record and manage team history.
@@ -344,9 +344,7 @@ class DatabaseRepository:
         with self.get_session() as session:
             # Upsert player record
             player = (
-                session.query(PlayerRecord)
-                .filter_by(player_id=player_data["player_id"])
-                .first()
+                session.query(PlayerRecord).filter_by(player_id=player_data["player_id"]).first()
             )
 
             if player:
@@ -439,9 +437,7 @@ class DatabaseRepository:
             session.add(new_record)
             return "inserted"
 
-    def get_player_current_team(
-        self, player_id: int, season: int
-    ) -> Optional[PlayerTeamHistory]:
+    def get_player_current_team(self, player_id: int, season: int) -> PlayerTeamHistory | None:
         """Get the current team assignment for a player in a season."""
         with self.get_session() as session:
             return (
@@ -451,8 +447,8 @@ class DatabaseRepository:
             )
 
     def get_player_team_history(
-        self, player_id: int, season: Optional[int] = None
-    ) -> List[PlayerTeamHistory]:
+        self, player_id: int, season: int | None = None
+    ) -> list[PlayerTeamHistory]:
         """Get all team history for a player, optionally filtered by season."""
         with self.get_session() as session:
             query = session.query(PlayerTeamHistory).filter_by(player_id=player_id)
@@ -462,9 +458,7 @@ class DatabaseRepository:
 
             return query.order_by(PlayerTeamHistory.effective_from).all()
 
-    def get_team_roster_by_abbr(
-        self, team_abbr: str, season: int
-    ) -> List[PlayerRecord]:
+    def get_team_roster_by_abbr(self, team_abbr: str, season: int) -> list[PlayerRecord]:
         """Get current roster for a team by abbreviation."""
         with self.get_session() as session:
             # Get player IDs with current assignment to this team
@@ -479,9 +473,7 @@ class DatabaseRepository:
 
             player_id_list = [p[0] for p in player_ids]
             return (
-                session.query(PlayerRecord)
-                .filter(PlayerRecord.player_id.in_(player_id_list))
-                .all()
+                session.query(PlayerRecord).filter(PlayerRecord.player_id.in_(player_id_list)).all()
             )
 
     def count_players(self) -> int:
@@ -489,7 +481,7 @@ class DatabaseRepository:
         with self.get_session() as session:
             return session.query(PlayerRecord).count()
 
-    def count_player_team_history(self, season: Optional[int] = None) -> int:
+    def count_player_team_history(self, season: int | None = None) -> int:
         """Count team history records, optionally filtered by season."""
         with self.get_session() as session:
             query = session.query(PlayerTeamHistory)
@@ -497,7 +489,7 @@ class DatabaseRepository:
                 query = query.filter_by(season=season)
             return query.count()
 
-    def get_player_by_id(self, player_id: int) -> Optional[PlayerRecord]:
+    def get_player_by_id(self, player_id: int) -> PlayerRecord | None:
         """Get player by ID."""
         with self.get_session() as session:
             return session.query(PlayerRecord).filter_by(player_id=player_id).first()
@@ -506,7 +498,7 @@ class DatabaseRepository:
     def upsert_injury(
         self,
         injury_data: dict,
-        detected_at: Optional[datetime] = None,
+        detected_at: datetime | None = None,
     ) -> tuple:
         """
         Insert or update injury record.
@@ -577,7 +569,7 @@ class DatabaseRepository:
                 session.refresh(injury)
                 return injury, "inserted"
 
-    def get_active_injuries_by_team(self, team_abbr: str) -> List[InjuryRecord]:
+    def get_active_injuries_by_team(self, team_abbr: str) -> list[InjuryRecord]:
         """Get all active injuries for a team."""
         with self.get_session() as session:
             return (
@@ -586,7 +578,7 @@ class DatabaseRepository:
                 .all()
             )
 
-    def get_all_active_injuries(self) -> List[InjuryRecord]:
+    def get_all_active_injuries(self) -> list[InjuryRecord]:
         """Get all active injuries across all teams."""
         with self.get_session() as session:
             return session.query(InjuryRecord).filter_by(active=True).all()
@@ -594,8 +586,8 @@ class DatabaseRepository:
     def resolve_missing_injuries(
         self,
         team_abbr: str,
-        current_player_ids: List[int],
-        resolved_at: Optional[datetime] = None,
+        current_player_ids: list[int],
+        resolved_at: datetime | None = None,
     ) -> int:
         """
         Mark injuries as resolved if player is no longer in the injury list.
@@ -646,3 +638,139 @@ class DatabaseRepository:
                 .filter_by(team_abbr=team_abbr.lower(), active=True)
                 .count()
             )
+
+    # Player Season Stats operations
+    def upsert_player_season_stats(
+        self,
+        stats_data: dict,
+    ) -> tuple:
+        """
+        Insert or update player season stats record.
+
+        Uses player_id + team_abbr + season as the unique key for upsert.
+
+        Args:
+            stats_data: Dict with player_id, player_name, team_abbr, season,
+                       and stats fields (ppg, apg, rpg, mpg, fg_pct, three_p_pct)
+
+        Returns:
+            Tuple of (PlayerSeasonStatsRecord, action) where action is:
+            - "inserted": new stats record created
+            - "updated": existing stats record updated
+            - "no_change": stats exist, no updates needed
+        """
+        action = "no_change"
+
+        with self.get_session() as session:
+            # Find existing stats for this player+team+season
+            existing = (
+                session.query(PlayerSeasonStatsRecord)
+                .filter_by(
+                    player_id=stats_data["player_id"],
+                    team_abbr=stats_data["team_abbr"].lower(),
+                    season=stats_data["season"],
+                )
+                .first()
+            )
+
+            if existing:
+                # Update existing record if any stat changed
+                changed = False
+                for key, value in stats_data.items():
+                    if key in ("player_id", "team_abbr", "season"):
+                        continue
+                    current_val = getattr(existing, key, None)
+                    if current_val != value:
+                        setattr(existing, key, value)
+                        changed = True
+
+                if changed:
+                    existing.updated_at = datetime.utcnow()
+                    action = "updated"
+
+                session.commit()
+                session.refresh(existing)
+                return existing, action
+            else:
+                # Create new stats record
+                stats_data["team_abbr"] = stats_data["team_abbr"].lower()
+                stats = PlayerSeasonStatsRecord(**stats_data)
+                session.add(stats)
+                session.commit()
+                session.refresh(stats)
+                return stats, "inserted"
+
+    def get_player_season_stats(
+        self,
+        player_id: int,
+        season: int,
+        team_abbr: str | None = None,
+    ) -> PlayerSeasonStatsRecord | None:
+        """Get season stats for a player."""
+        with self.get_session() as session:
+            query = session.query(PlayerSeasonStatsRecord).filter_by(
+                player_id=player_id,
+                season=season,
+            )
+            if team_abbr:
+                query = query.filter_by(team_abbr=team_abbr.lower())
+            return query.first()
+
+    def get_team_season_stats(
+        self,
+        team_abbr: str,
+        season: int,
+    ) -> list[PlayerSeasonStatsRecord]:
+        """Get all player stats for a team in a season, ordered by PPG."""
+        with self.get_session() as session:
+            return (
+                session.query(PlayerSeasonStatsRecord)
+                .filter_by(team_abbr=team_abbr.lower(), season=season)
+                .order_by(desc(PlayerSeasonStatsRecord.ppg))
+                .all()
+            )
+
+    def get_top_scorers(
+        self,
+        season: int,
+        limit: int = 10,
+    ) -> list[PlayerSeasonStatsRecord]:
+        """Get top scorers in the league for a season."""
+        with self.get_session() as session:
+            return (
+                session.query(PlayerSeasonStatsRecord)
+                .filter_by(season=season)
+                .filter(PlayerSeasonStatsRecord.ppg.isnot(None))
+                .order_by(desc(PlayerSeasonStatsRecord.ppg))
+                .limit(limit)
+                .all()
+            )
+
+    def count_player_season_stats(
+        self,
+        season: int | None = None,
+        team_abbr: str | None = None,
+    ) -> int:
+        """Count player season stats records."""
+        with self.get_session() as session:
+            query = session.query(PlayerSeasonStatsRecord)
+            if season:
+                query = query.filter_by(season=season)
+            if team_abbr:
+                query = query.filter_by(team_abbr=team_abbr.lower())
+            return query.count()
+
+    def delete_player_season_stats_by_team(
+        self,
+        team_abbr: str,
+        season: int,
+    ) -> int:
+        """Delete all stats for a team in a season. Returns count deleted."""
+        with self.get_session() as session:
+            count = (
+                session.query(PlayerSeasonStatsRecord)
+                .filter_by(team_abbr=team_abbr.lower(), season=season)
+                .delete()
+            )
+            session.commit()
+            return count

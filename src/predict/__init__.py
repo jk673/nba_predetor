@@ -7,19 +7,18 @@ Run with: python -m src.predict
 import logging
 import os
 from datetime import datetime, timedelta
-from typing import Optional
 
 from dotenv import load_dotenv
 
-from ..statpal.client import StatPalClient
 from ..db.repository import DatabaseRepository
 from ..elo.engine import EloEngine
-from ..features.injury import InjuryFeatureExtractor
-from ..features.roster import RosterPowerExtractor
 from ..features.h2h import HeadToHeadExtractor
+from ..features.injury import InjuryFeatureExtractor
 from ..features.rest import RestAdvantageExtractor
 from ..features.rolling import RollingStatsExtractor
+from ..features.roster import RosterPowerExtractor
 from ..models.predictor import ModelPredictor
+from ..statpal.client import StatPalClient
 
 load_dotenv()
 
@@ -157,7 +156,7 @@ class TomorrowPredictor:
             "features": features,
         }
 
-    def run(self, target_date: Optional[datetime] = None):
+    def run(self, target_date: datetime | None = None):
         """
         Run predictions for all games on target date.
 

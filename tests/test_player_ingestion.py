@@ -8,24 +8,25 @@ Acceptance Criteria Tests:
 - [T4] Rate limit: ~10 team calls/hour, configurable interval
 """
 
-import pytest
 from datetime import datetime
 from unittest.mock import Mock, patch
 
-from src.teams import (
-    get_team_abbreviations,
-    is_valid_team_abbr,
-    get_team_name,
+import pytest
+
+from scripts.ingest.players import (
+    IngestionStats,
+    PlayerRosterIngester,
+    TeamIngestionStats,
+    generate_mock_roster,
+    parse_player_data,
 )
 from src.db.repository import DatabaseRepository
-from src.utils.rate_limiter import RateLimiter
-from scripts.ingest.players import (
-    PlayerRosterIngester,
-    parse_player_data,
-    generate_mock_roster,
-    IngestionStats,
-    TeamIngestionStats,
+from src.teams import (
+    get_team_abbreviations,
+    get_team_name,
+    is_valid_team_abbr,
 )
+from src.utils.rate_limiter import RateLimiter
 
 
 class TestTeamAbbreviations:
@@ -169,9 +170,27 @@ class TestIngestionNoDuplicates:
         season = 2025
 
         # Player 1 appears on both teams (trade scenario handled)
-        player1 = {"player_id": 100, "name": "Traded Player", "position": "PG", "age": 25, "salary": 5000000}
-        player2 = {"player_id": 101, "name": "Team A Player", "position": "SG", "age": 27, "salary": 8000000}
-        player3 = {"player_id": 102, "name": "Team B Player", "position": "SF", "age": 24, "salary": 3000000}
+        player1 = {
+            "player_id": 100,
+            "name": "Traded Player",
+            "position": "PG",
+            "age": 25,
+            "salary": 5000000,
+        }
+        player2 = {
+            "player_id": 101,
+            "name": "Team A Player",
+            "position": "SG",
+            "age": 27,
+            "salary": 8000000,
+        }
+        player3 = {
+            "player_id": 102,
+            "name": "Team B Player",
+            "position": "SF",
+            "age": 24,
+            "salary": 3000000,
+        }
 
         # Ingest from Team A (player 1 and 2)
         repo.upsert_player_roster(player1, "bos", season)
@@ -369,14 +388,16 @@ class TestIngesterIntegration:
         )
 
         # Limit to 2 teams for faster test
-        with patch.object(ingester, '_fetch_roster') as mock_fetch:
+        with patch.object(ingester, "_fetch_roster") as mock_fetch:
             mock_fetch.side_effect = [
                 [{"id": 1, "full_name": "Player 1", "position": "PG"}],
                 [{"id": 2, "full_name": "Player 2", "position": "SG"}],
             ]
 
             # Patch get_team_abbreviations to return only 2 teams
-            with patch("scripts.ingest.players.get_team_abbreviations", return_value=["bos", "lal"]):
+            with patch(
+                "scripts.ingest.players.get_team_abbreviations", return_value=["bos", "lal"]
+            ):
                 stats = ingester.ingest_all()
 
         assert stats.total_teams == 2
@@ -423,7 +444,9 @@ class TestIngesterIntegration:
         ingester.repo = repo
 
         # Run with just 3 teams for speed
-        with patch("scripts.ingest.players.get_team_abbreviations", return_value=["bos", "lal", "gs"]):
+        with patch(
+            "scripts.ingest.players.get_team_abbreviations", return_value=["bos", "lal", "gs"]
+        ):
             stats = ingester.ingest_all()
 
         assert stats.total_teams == 3

@@ -110,6 +110,7 @@ venv.bak/
 
 # Rope project settings
 .ropeproject
+.ruff_cache
 
 # mkdocs documentation
 /site
@@ -139,3 +140,7 @@ logs/
 *.log
 
 # Temporary files
+
+
+# LLM Prompts
+promp*

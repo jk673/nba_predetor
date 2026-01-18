@@ -8,21 +8,22 @@ Acceptance Criteria Tests:
 - [T4] Normalize status: "Out"/"Suspended" → "Sidelined", "Questionable"/"GTD" → "GTD"
 """
 
-import pytest
 from datetime import datetime
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from src.teams import get_team_abbreviations
-from src.db.repository import DatabaseRepository
-from src.db.schema import InjuryRecord
+import pytest
+
 from scripts.ingest.injuries import (
+    IngestionStats,
     InjuryIngester,
-    parse_injury_data,
+    TeamIngestionStats,
     generate_mock_injuries,
     normalize_status,
-    IngestionStats,
-    TeamIngestionStats,
+    parse_injury_data,
 )
+from src.db.repository import DatabaseRepository
+from src.db.schema import InjuryRecord
+from src.teams import get_team_abbreviations
 
 
 class TestStatusNormalization:
@@ -290,12 +291,14 @@ class TestInjuryRepository:
         """[T3] Test resolving injuries when player is no longer in list."""
         # Insert 3 injuries for a team
         for i in range(3):
-            repo.upsert_injury({
-                "player_id": 100 + i,
-                "player_name": f"Player {i}",
-                "team_abbr": "bos",
-                "status": "Sidelined",
-            })
+            repo.upsert_injury(
+                {
+                    "player_id": 100 + i,
+                    "player_name": f"Player {i}",
+                    "team_abbr": "bos",
+                    "status": "Sidelined",
+                }
+            )
 
         # Verify 3 active injuries
         active = repo.get_active_injuries_by_team("bos")
@@ -314,12 +317,14 @@ class TestInjuryRepository:
 
     def test_resolved_injury_has_resolved_at(self, repo):
         """[T3] Test that resolved injuries have resolved_at timestamp."""
-        repo.upsert_injury({
-            "player_id": 100,
-            "player_name": "Injured Player",
-            "team_abbr": "bos",
-            "status": "Sidelined",
-        })
+        repo.upsert_injury(
+            {
+                "player_id": 100,
+                "player_name": "Injured Player",
+                "team_abbr": "bos",
+                "status": "Sidelined",
+            }
+        )
 
         resolved_time = datetime(2025, 2, 1, 12, 0, 0)
         repo.resolve_missing_injuries("bos", [], resolved_at=resolved_time)
@@ -333,9 +338,15 @@ class TestInjuryRepository:
     def test_get_active_injuries_by_team(self, repo):
         """[T3] Test getting active injuries filtered by team."""
         # Add injuries to different teams
-        repo.upsert_injury({"player_id": 1, "player_name": "P1", "team_abbr": "bos", "status": "Sidelined"})
-        repo.upsert_injury({"player_id": 2, "player_name": "P2", "team_abbr": "bos", "status": "GTD"})
-        repo.upsert_injury({"player_id": 3, "player_name": "P3", "team_abbr": "lal", "status": "Sidelined"})
+        repo.upsert_injury(
+            {"player_id": 1, "player_name": "P1", "team_abbr": "bos", "status": "Sidelined"}
+        )
+        repo.upsert_injury(
+            {"player_id": 2, "player_name": "P2", "team_abbr": "bos", "status": "GTD"}
+        )
+        repo.upsert_injury(
+            {"player_id": 3, "player_name": "P3", "team_abbr": "lal", "status": "Sidelined"}
+        )
 
         bos_injuries = repo.get_active_injuries_by_team("bos")
         lal_injuries = repo.get_active_injuries_by_team("lal")
@@ -345,9 +356,15 @@ class TestInjuryRepository:
 
     def test_get_all_active_injuries(self, repo):
         """[T3] Test getting all active injuries across teams."""
-        repo.upsert_injury({"player_id": 1, "player_name": "P1", "team_abbr": "bos", "status": "Sidelined"})
-        repo.upsert_injury({"player_id": 2, "player_name": "P2", "team_abbr": "lal", "status": "GTD"})
-        repo.upsert_injury({"player_id": 3, "player_name": "P3", "team_abbr": "gs", "status": "Sidelined"})
+        repo.upsert_injury(
+            {"player_id": 1, "player_name": "P1", "team_abbr": "bos", "status": "Sidelined"}
+        )
+        repo.upsert_injury(
+            {"player_id": 2, "player_name": "P2", "team_abbr": "lal", "status": "GTD"}
+        )
+        repo.upsert_injury(
+            {"player_id": 3, "player_name": "P3", "team_abbr": "gs", "status": "Sidelined"}
+        )
 
         all_injuries = repo.get_all_active_injuries()
 
@@ -355,8 +372,12 @@ class TestInjuryRepository:
 
     def test_count_injuries(self, repo):
         """[T3] Test counting total and active injuries."""
-        repo.upsert_injury({"player_id": 1, "player_name": "P1", "team_abbr": "bos", "status": "Sidelined"})
-        repo.upsert_injury({"player_id": 2, "player_name": "P2", "team_abbr": "bos", "status": "GTD"})
+        repo.upsert_injury(
+            {"player_id": 1, "player_name": "P1", "team_abbr": "bos", "status": "Sidelined"}
+        )
+        repo.upsert_injury(
+            {"player_id": 2, "player_name": "P2", "team_abbr": "bos", "status": "GTD"}
+        )
 
         # Resolve one
         repo.resolve_missing_injuries("bos", [1])
@@ -471,7 +492,9 @@ class TestIngesterIntegration:
         ingester.repo = repo
 
         # Run with just 3 teams for speed
-        with patch("scripts.ingest.injuries.get_team_abbreviations", return_value=["bos", "lal", "gs"]):
+        with patch(
+            "scripts.ingest.injuries.get_team_abbreviations", return_value=["bos", "lal", "gs"]
+        ):
             stats = ingester.ingest_all()
 
         assert stats.total_teams == 3
@@ -524,12 +547,14 @@ class TestIngesterIntegration:
         repo = DatabaseRepository("sqlite:///:memory:")
 
         # Pre-populate with injuries
-        repo.upsert_injury({
-            "player_id": 999,
-            "player_name": "Previously Injured",
-            "team_abbr": "bos",
-            "status": "Sidelined",
-        })
+        repo.upsert_injury(
+            {
+                "player_id": 999,
+                "player_name": "Previously Injured",
+                "team_abbr": "bos",
+                "status": "Sidelined",
+            }
+        )
 
         ingester = InjuryIngester(
             season=2025,
@@ -564,20 +589,24 @@ class TestEdgeCases:
     def test_same_player_multiple_teams(self, repo):
         """Test handling of same player injured on multiple teams (trade scenario)."""
         # Player starts injured on BOS
-        repo.upsert_injury({
-            "player_id": 100,
-            "player_name": "Traded Player",
-            "team_abbr": "bos",
-            "status": "Sidelined",
-        })
+        repo.upsert_injury(
+            {
+                "player_id": 100,
+                "player_name": "Traded Player",
+                "team_abbr": "bos",
+                "status": "Sidelined",
+            }
+        )
 
         # Player traded to LAL, still injured
-        repo.upsert_injury({
-            "player_id": 100,
-            "player_name": "Traded Player",
-            "team_abbr": "lal",
-            "status": "Sidelined",
-        })
+        repo.upsert_injury(
+            {
+                "player_id": 100,
+                "player_name": "Traded Player",
+                "team_abbr": "lal",
+                "status": "Sidelined",
+            }
+        )
 
         # Should have 2 separate injury records
         bos_injuries = repo.get_active_injuries_by_team("bos")
@@ -589,25 +618,29 @@ class TestEdgeCases:
     def test_reinjury_after_recovery(self, repo):
         """Test that a player can be re-injured after recovery."""
         # Initial injury
-        repo.upsert_injury({
-            "player_id": 100,
-            "player_name": "Fragile Player",
-            "team_abbr": "bos",
-            "status": "Sidelined",
-            "description": "Knee",
-        })
+        repo.upsert_injury(
+            {
+                "player_id": 100,
+                "player_name": "Fragile Player",
+                "team_abbr": "bos",
+                "status": "Sidelined",
+                "description": "Knee",
+            }
+        )
 
         # Recovery
         repo.resolve_missing_injuries("bos", [])
 
         # Re-injury with different description
-        repo.upsert_injury({
-            "player_id": 100,
-            "player_name": "Fragile Player",
-            "team_abbr": "bos",
-            "status": "Sidelined",
-            "description": "Hamstring",
-        })
+        repo.upsert_injury(
+            {
+                "player_id": 100,
+                "player_name": "Fragile Player",
+                "team_abbr": "bos",
+                "status": "Sidelined",
+                "description": "Hamstring",
+            }
+        )
 
         # Should have 2 total injury records (1 resolved, 1 active)
         assert repo.count_injuries(active_only=False) == 2
@@ -620,12 +653,14 @@ class TestEdgeCases:
 
     def test_team_abbr_case_insensitive(self, repo):
         """Test that team abbreviation is stored lowercase."""
-        repo.upsert_injury({
-            "player_id": 100,
-            "player_name": "Test Player",
-            "team_abbr": "BOS",  # Uppercase
-            "status": "Sidelined",
-        })
+        repo.upsert_injury(
+            {
+                "player_id": 100,
+                "player_name": "Test Player",
+                "team_abbr": "BOS",  # Uppercase
+                "status": "Sidelined",
+            }
+        )
 
         # Should find with lowercase search
         injuries = repo.get_active_injuries_by_team("bos")
@@ -642,12 +677,14 @@ class TestEdgeCases:
         ingester.repo = repo
 
         # Pre-populate with an injury
-        repo.upsert_injury({
-            "player_id": 100,
-            "player_name": "Was Injured",
-            "team_abbr": "bos",
-            "status": "Sidelined",
-        })
+        repo.upsert_injury(
+            {
+                "player_id": 100,
+                "player_name": "Was Injured",
+                "team_abbr": "bos",
+                "status": "Sidelined",
+            }
+        )
 
         # Mock empty response
         with patch.object(ingester, "_fetch_injuries", return_value=[]):
@@ -672,14 +709,17 @@ class TestInjuryRecordSchema:
         detected_time = datetime(2025, 1, 15, 10, 0, 0)
         injury_date = datetime(2025, 1, 14)
 
-        repo.upsert_injury({
-            "player_id": 123,
-            "player_name": "Test Player",
-            "team_abbr": "bos",
-            "status": "Sidelined",
-            "description": "Knee sprain",
-            "injury_date": injury_date,
-        }, detected_at=detected_time)
+        repo.upsert_injury(
+            {
+                "player_id": 123,
+                "player_name": "Test Player",
+                "team_abbr": "bos",
+                "status": "Sidelined",
+                "description": "Knee sprain",
+                "injury_date": injury_date,
+            },
+            detected_at=detected_time,
+        )
 
         with repo.get_session() as session:
             injury = session.query(InjuryRecord).filter_by(player_id=123).first()

@@ -12,18 +12,16 @@ Acceptance Criteria Tests:
 """
 
 import json
-import pytest
-from datetime import datetime
-from unittest.mock import Mock, patch, MagicMock, call
+from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
 
 from scripts.collect_daily import (
-    DailyCollector,
     CollectionStats,
-    normalize_status,
+    DailyCollector,
     is_game_finished,
-    parse_score,
-    get_season_from_date,
 )
 
 
@@ -123,14 +121,16 @@ class TestT2SkipExistingMatchId:
         mock_response = {
             "scores": {
                 "tournament": {
-                    "match": [{
-                        "match_id": "99999",
-                        "date": "2025-11-20",
-                        "time": "19:00",
-                        "status": "Finished",
-                        "home": {"id": "1", "name": "Team A", "totalscore": "100"},
-                        "away": {"id": "2", "name": "Team B", "totalscore": "95"},
-                    }]
+                    "match": [
+                        {
+                            "match_id": "99999",
+                            "date": "2025-11-20",
+                            "time": "19:00",
+                            "status": "Finished",
+                            "home": {"id": "1", "name": "Team A", "totalscore": "100"},
+                            "away": {"id": "2", "name": "Team B", "totalscore": "95"},
+                        }
+                    ]
                 }
             }
         }
@@ -392,14 +392,16 @@ class TestT5StructuredLogging:
         mock_response = {
             "scores": {
                 "tournament": {
-                    "match": [{
-                        "match_id": "1",
-                        "date": "2025-11-15",
-                        "time": "19:00",
-                        "status": "Finished",
-                        "home": {"id": "1", "name": "Team A", "totalscore": "100"},
-                        "away": {"id": "2", "name": "Team B", "totalscore": "95"},
-                    }]
+                    "match": [
+                        {
+                            "match_id": "1",
+                            "date": "2025-11-15",
+                            "time": "19:00",
+                            "status": "Finished",
+                            "home": {"id": "1", "name": "Team A", "totalscore": "100"},
+                            "away": {"id": "2", "name": "Team B", "totalscore": "95"},
+                        }
+                    ]
                 }
             }
         }
@@ -416,7 +418,6 @@ class TestT6CronSchedule:
 
     def test_cron_schedule_in_workflow(self):
         """Test that workflow has correct cron schedule for 9 AM KST."""
-        import yaml
 
         workflow_path = Path(".github/workflows/daily-collection.yml")
         assert workflow_path.exists(), "Workflow file should exist"
@@ -432,10 +433,10 @@ class TestT6CronSchedule:
 
     def test_cron_time_correct_for_kst(self):
         """Verify 0:00 UTC = 9:00 KST."""
-        from datetime import datetime, timezone, timedelta
+        from datetime import datetime, timedelta, timezone
 
         # UTC midnight
-        utc_time = datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc)
+        utc_time = datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
 
         # Convert to KST (UTC+9)
         kst = timezone(timedelta(hours=9))
@@ -549,9 +550,14 @@ class TestEdgeCases:
         collector = DailyCollector(dry_run=True)
 
         test_matches = [
-            {"match_id": "1", "date": "2025-11-15", "time": "19:00",
-             "status": "Finished", "home": {"name": "A", "totalscore": "100"},
-             "away": {"name": "B", "totalscore": "95"}},
+            {
+                "match_id": "1",
+                "date": "2025-11-15",
+                "time": "19:00",
+                "status": "Finished",
+                "home": {"name": "A", "totalscore": "100"},
+                "away": {"name": "B", "totalscore": "95"},
+            },
         ]
 
         for match in test_matches:

@@ -5,14 +5,14 @@ Database schema definitions using SQLAlchemy ORM.
 from datetime import datetime
 
 from sqlalchemy import (
-    Column,
-    Integer,
-    String,
-    Float,
     Boolean,
+    Column,
     DateTime,
+    Float,
     ForeignKey,
     Index,
+    Integer,
+    String,
 )
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
@@ -264,6 +264,59 @@ class StandingRecord(Base):
         Index("ix_standings_season", "season"),
         Index("ix_standings_conference", "conference"),
         Index("ix_standings_snapshot_date", "snapshot_date"),
+    )
+
+
+class PlayerSeasonStatsRecord(Base):
+    """Player season statistics table.
+
+    Stores cumulative season stats for each player including:
+    - Game stats: PPG, APG, RPG, MPG
+    - Shooting stats: FG%, 3P%
+    """
+
+    __tablename__ = "player_season_stats"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    player_id = Column(Integer, ForeignKey("players.player_id"), nullable=False)
+    player_name = Column(String(100), nullable=False)  # Denormalized for convenience
+    team_id = Column(Integer, nullable=True)  # Team at time of stats
+    team_abbr = Column(String(10), nullable=False)  # Team abbreviation
+    season = Column(Integer, nullable=False)
+
+    # Game stats (per game averages)
+    ppg = Column(Float, nullable=True)  # Points Per Game
+    apg = Column(Float, nullable=True)  # Assists Per Game
+    rpg = Column(Float, nullable=True)  # Rebounds Per Game
+    mpg = Column(Float, nullable=True)  # Minutes Per Game
+    games_played = Column(Integer, nullable=True)  # Number of games played
+
+    # Shooting stats (percentages)
+    fg_pct = Column(Float, nullable=True)  # Field Goal Percentage
+    three_p_pct = Column(Float, nullable=True)  # 3-Point Percentage
+
+    # Additional useful stats
+    spg = Column(Float, nullable=True)  # Steals Per Game
+    bpg = Column(Float, nullable=True)  # Blocks Per Game
+    topg = Column(Float, nullable=True)  # Turnovers Per Game
+    ft_pct = Column(Float, nullable=True)  # Free Throw Percentage
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        # Unique constraint: one record per player per team per season
+        Index(
+            "ix_player_season_stats_unique",
+            "player_id",
+            "team_abbr",
+            "season",
+            unique=True,
+        ),
+        Index("ix_player_season_stats_player_id", "player_id"),  # For player lookups
+        Index("ix_player_season_stats_team", "team_abbr"),
+        Index("ix_player_season_stats_season", "season"),
+        Index("ix_player_season_stats_ppg", "ppg"),  # For sorting by points
     )
 
 
