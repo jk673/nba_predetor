@@ -1,10 +1,13 @@
 """
 Database schema definitions using SQLAlchemy ORM.
+
+Includes core NBA schema per NBA11-13 prompt with legacy compatibility.
 """
 
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     Column,
     Date,
     DateTime,
@@ -16,13 +19,18 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import relationship
 
 Base = declarative_base()
 
 
 class TeamRecord(Base):
-    """Teams table."""
+    """Teams table.
+
+    Note: team_id is stored as TEXT to support both numeric API IDs
+    and string abbreviations consistently.
+    """
 
     __tablename__ = "teams"
 
@@ -30,6 +38,7 @@ class TeamRecord(Base):
     team_id = Column(String(50), nullable=False, unique=True)
     name = Column(String(100), nullable=False)
     abbreviation = Column(String(10))
+    city = Column(String(100))
     conference = Column(String(20))
     division = Column(String(50))
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -43,7 +52,11 @@ class TeamRecord(Base):
 
 
 class PlayerRecord(Base):
-    """Players table."""
+    """Players table.
+
+    Note: player_id is stored as TEXT to support both numeric API IDs
+    and string identifiers consistently.
+    """
 
     __tablename__ = "players"
 
@@ -53,12 +66,14 @@ class PlayerRecord(Base):
     name = Column(String(100), nullable=False)
     position = Column(String(20))
     jersey_number = Column(String(10))
+    age = Column(Integer)
+    salary = Column(Integer)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     team = relationship("TeamRecord", back_populates="players")
     stats = relationship("PlayerStatRecord", back_populates="player")
-    injuries = relationship("InjuryRecord", back_populates="player")
+    roster_history = relationship("RosterHistoryRecord", back_populates="player")
 
     __table_args__ = (
         Index("ix_players_player_id", "player_id"),
@@ -72,7 +87,7 @@ class GameRecord(Base):
     __tablename__ = "games"
 
     id = Column(Integer, primary_key=True)
-    game_id = Column(String(50), nullable=False, unique=True)
+    game_id = Column(Integer, nullable=False, unique=True)
     date = Column(Date, nullable=False)
     season = Column(Integer, nullable=False)
     home_team_id = Column(Integer, ForeignKey("teams.id"), nullable=False)
@@ -87,6 +102,30 @@ class GameRecord(Base):
     home_team = relationship("TeamRecord", foreign_keys=[home_team_id])
     away_team = relationship("TeamRecord", foreign_keys=[away_team_id])
     player_stats = relationship("PlayerStatRecord", back_populates="game")
+
+    # Legacy property aliases for backward compatibility
+    @hybrid_property
+    def game_date(self):
+        """Legacy alias for date field."""
+        return self.date
+
+    @hybrid_property
+    def home_team_score(self):
+        """Legacy alias for home_score field."""
+        return self.home_score
+
+    @hybrid_property
+    def away_team_score(self):
+        """Legacy alias for away_score field."""
+        return self.away_score
+
+    @hybrid_property
+    def is_completed(self):
+        """Legacy computed property - returns True if status indicates game is finished."""
+        if self.status is None:
+            return False
+        status_lower = self.status.lower()
+        return status_lower in ("finished", "ft", "final", "after over time", "aot", "completed")
 
     __table_args__ = (
         Index("ix_games_game_id", "game_id"),
@@ -142,24 +181,31 @@ class InjuryRecord(Base):
     __tablename__ = "injuries"
 
     id = Column(Integer, primary_key=True)
-    player_id = Column(Integer, ForeignKey("players.id"), nullable=False)
-    team_id = Column(Integer, ForeignKey("teams.id"), nullable=False)
+    player_id = Column(Integer, nullable=False)  # External player_id, not FK
+    team_id = Column(Integer, nullable=False)  # External team_id, not FK
+    player_name = Column(String(100))
+    team_abbr = Column(String(10))
     injury_type = Column(String(50), nullable=False)
     description = Column(String(255))
     status = Column(String(50))
     start_date = Column(Date)
     expected_return_date = Column(Date)
     end_date = Column(Date)
+    injury_date = Column(DateTime)  # Stored as DateTime to match test expectations
+    detected_at = Column(DateTime)
+    active = Column(Boolean, default=True)
+    resolved_at = Column(DateTime)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
-    player = relationship("PlayerRecord", back_populates="injuries")
-    team = relationship("TeamRecord")
+    # Note: No FK relationships - player_id and team_id store external IDs
 
     __table_args__ = (
         Index("ix_injuries_player_id", "player_id"),
         Index("ix_injuries_team_id", "team_id"),
         Index("ix_injuries_start_date", "start_date"),
+        Index("ix_injuries_active", "active"),
+        Index("ix_injuries_team_abbr", "team_abbr"),
     )
 
 
@@ -172,20 +218,127 @@ class StandingRecord(Base):
     team_id = Column(Integer, ForeignKey("teams.id"), nullable=False)
     season = Column(Integer, nullable=False)
     date = Column(Date, nullable=False)
+    snapshot_date = Column(Date)
     wins = Column(Integer, default=0)
     losses = Column(Integer, default=0)
     win_pct = Column(Float)
     games_behind = Column(Float)
     home_record = Column(String(20))
     away_record = Column(String(20))
+    home_wins = Column(Integer, default=0)
+    home_losses = Column(Integer, default=0)
+    away_wins = Column(Integer, default=0)
+    away_losses = Column(Integer, default=0)
     conference_record = Column(String(20))
     division_record = Column(String(20))
+    conference = Column(String(20))
+    division = Column(String(50))
+    rank_overall = Column(Integer)
+    rank_conference = Column(Integer)
     streak = Column(String(20))
+    streak_type = Column(String(5))
+    streak_length = Column(Integer, default=0)
+    last_10_wins = Column(Integer, default=0)
+    last_10_losses = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     __table_args__ = (
         UniqueConstraint("team_id", "season", "date", name="uq_standings_team_season_date"),
         Index("ix_standings_team_season_date", "team_id", "season", "date", unique=True),
+        Index(
+            "ix_standings_team_season_snapshot", "team_id", "season", "snapshot_date", unique=True
+        ),
         Index("ix_standings_team_id", "team_id"),
         Index("ix_standings_date", "date"),
+        Index("ix_standings_snapshot_date", "snapshot_date"),
+    )
+
+
+class EloRatingRecord(Base):
+    """Elo ratings table (legacy compatibility)."""
+
+    __tablename__ = "elo_ratings"
+
+    id = Column(Integer, primary_key=True)
+    team_id = Column(Integer, ForeignKey("teams.id"), nullable=False)
+    rating = Column(Float, nullable=False)
+    season = Column(Integer, nullable=False)
+    game_id = Column(Integer, ForeignKey("games.id"))
+    calculated_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    team = relationship("TeamRecord")
+    game = relationship("GameRecord")
+
+    __table_args__ = (
+        Index("ix_elo_ratings_team_id", "team_id"),
+        Index("ix_elo_ratings_season", "season"),
+        Index("ix_elo_ratings_team_season", "team_id", "season"),
+    )
+
+
+class PlayerSeasonStatsRecord(Base):
+    """Player season stats table (legacy compatibility)."""
+
+    __tablename__ = "player_season_stats"
+
+    id = Column(Integer, primary_key=True)
+    player_id = Column(Integer, nullable=False)
+    player_name = Column(String(100))
+    team_abbr = Column(String(10), nullable=False)
+    season = Column(Integer, nullable=False)
+    ppg = Column(Float)
+    apg = Column(Float)
+    rpg = Column(Float)
+    mpg = Column(Float)
+    games_played = Column(Integer)
+    fg_pct = Column(Float)
+    three_p_pct = Column(Float)
+    ft_pct = Column(Float)
+    spg = Column(Float)
+    bpg = Column(Float)
+    topg = Column(Float)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "player_id", "team_abbr", "season", name="uq_player_season_stats_player_team_season"
+        ),
+        Index("ix_player_season_stats_player_id", "player_id"),
+        Index("ix_player_season_stats_team_abbr", "team_abbr"),
+        Index("ix_player_season_stats_season", "season"),
+        Index(
+            "ix_player_season_stats_player_team_season",
+            "player_id",
+            "team_abbr",
+            "season",
+            unique=True,
+        ),
+    )
+
+
+class RosterHistoryRecord(Base):
+    """Roster history table (legacy compatibility)."""
+
+    __tablename__ = "roster_history"
+
+    id = Column(Integer, primary_key=True)
+    player_id = Column(Integer, ForeignKey("players.id"), nullable=False)
+    team_id = Column(Integer, ForeignKey("teams.id"), nullable=False)
+    team_abbr = Column(String(10), nullable=False)
+    season = Column(Integer, nullable=False)
+    effective_from = Column(DateTime, nullable=False)
+    effective_to = Column(DateTime)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    player = relationship("PlayerRecord", back_populates="roster_history")
+    team = relationship("TeamRecord")
+
+    __table_args__ = (
+        Index("ix_roster_history_player_id", "player_id"),
+        Index("ix_roster_history_team_id", "team_id"),
+        Index("ix_roster_history_season", "season"),
+        Index("ix_roster_history_player_season", "player_id", "season"),
     )

@@ -27,6 +27,7 @@ from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
 from src.statpal.client import StatPalClient
+from src.utils.hashing import generate_deterministic_id, generate_game_id
 
 load_dotenv()
 
@@ -220,12 +221,14 @@ class DailyCollector:
                 logger.warning(f"Failed to parse date {date_str}: {e}")
                 return None
 
-            # Get match_id
+            # Generate deterministic game_id from match_id or create from date+teams
             match_id = match.get("match_id") or match.get("id")
-            if match_id:
-                game_id = str(match_id)
-            else:
-                game_id = f"{date_str}_{home_name}_{away_name}".replace(" ", "_")
+            game_id = generate_game_id(
+                date_str=date_str,
+                home_team=home_name,
+                away_team=away_name,
+                match_id=match_id,
+            )
 
             # Parse status
             raw_status = match.get("status", "")
@@ -243,11 +246,12 @@ class DailyCollector:
                 "game_id": game_id,
                 "home_team_id": home_team_id,
                 "away_team_id": away_team_id,
-                "date": game_date.date(),
+                "game_date": game_date.date(),
                 "season": get_season_from_date(game_date),
-                "home_score": home_score,
-                "away_score": away_score,
+                "home_team_score": home_score,
+                "away_team_score": away_score,
                 "status": status,
+                "is_completed": is_game_finished(status),
                 "venue": match.get("venue") or match.get("stadium"),
             }
 
@@ -269,7 +273,8 @@ class DailyCollector:
                 )
             return existing.id
 
-        return abs(hash(team_name)) % 1000000
+        # Fallback for dry-run mode: use deterministic hash
+        return generate_deterministic_id(team_name, max_value=1_000_000)
 
     def _should_upsert(self, game_data: dict) -> tuple[bool, str]:
         """
@@ -290,9 +295,12 @@ class DailyCollector:
             return True, "insert"
 
         # Check if we need to update (scores changed or status changed)
+        # Use legacy field names from parsed data, compare with ORM hybrid properties
+        home_score = game_data.get("home_team_score") or game_data.get("home_score")
+        away_score = game_data.get("away_team_score") or game_data.get("away_score")
         if (
-            existing.home_score != game_data["home_score"]
-            or existing.away_score != game_data["away_score"]
+            existing.home_score != home_score
+            or existing.away_score != away_score
             or existing.status != game_data["status"]
         ):
             return True, "update"

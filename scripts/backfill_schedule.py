@@ -16,6 +16,7 @@ from datetime import datetime
 
 from src.db.repository import DatabaseRepository
 from src.statpal.client import StatPalClient
+from src.utils.hashing import generate_deterministic_id, generate_game_id
 
 logging.basicConfig(
     level=logging.INFO,
@@ -280,7 +281,8 @@ class SeasonBackfiller:
             self._team_cache[team_name] = existing.id
             return existing.id
 
-        fallback_id = abs(hash(team_name)) % 1000000
+        # Fallback for dry-run mode: use deterministic hash
+        fallback_id = generate_deterministic_id(team_name, max_value=1_000_000)
         self._team_cache[team_name] = fallback_id
         return fallback_id
 
@@ -336,12 +338,14 @@ class SeasonBackfiller:
             raw_status = match.get("status", "")
             status = normalize_status(raw_status)
 
-            # Generate game_id from match_id or create unique ID
+            # Generate deterministic game_id from match_id or create from date+teams
             match_id = match.get("match_id") or match.get("id")
-            if match_id:
-                game_id = str(match_id)
-            else:
-                game_id = f"{date_str}_{home_name}_{away_name}".replace(" ", "_")
+            game_id = generate_game_id(
+                date_str=date_str,
+                home_team=home_name,
+                away_team=away_name,
+                match_id=match_id,
+            )
 
             # Determine season
             season = get_season_from_date(game_date)
@@ -350,11 +354,12 @@ class SeasonBackfiller:
                 "game_id": game_id,
                 "home_team_id": home_team_id,
                 "away_team_id": away_team_id,
-                "date": game_date.date(),
+                "game_date": game_date.date(),
                 "season": season,
-                "home_score": home_score,
-                "away_score": away_score,
+                "home_team_score": home_score,
+                "away_team_score": away_score,
                 "status": status,
+                "is_completed": is_game_completed(status),
                 "venue": match.get("venue") or match.get("stadium"),
             }
 
@@ -419,7 +424,8 @@ class SeasonBackfiller:
 
             if self.dry_run:
                 logger.debug(
-                    f"[DRY-RUN] Would upsert game: {game_data['game_id']} " f"({game_data['date']})"
+                    f"[DRY-RUN] Would upsert game: {game_data['game_id']} "
+                    f"({game_data['game_date']})"
                 )
                 self.stats["new_games"] += 1
                 continue

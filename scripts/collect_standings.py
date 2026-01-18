@@ -330,7 +330,12 @@ class StandingsCollector:
         if wins < 0 or losses < 0:
             errors.append(f"Invalid record: {wins}-{losses}")
 
-        # No strict validation for record strings
+        # Conference validation (must be East or West if provided)
+        conference = team_data.get("conference")
+        if conference is None:
+            errors.append("Missing or invalid conference")
+        elif conference not in ("East", "West"):
+            errors.append(f"Invalid conference: {conference}")
 
         return errors
 
@@ -356,6 +361,11 @@ class StandingsCollector:
 
             team_key = str(team_api_id) if team_api_id else team_name[:3].lower()
             team_record = None
+
+            # Get conference and division from team data
+            conference = normalize_conference(team.get("conference") or team.get("conf"))
+            division = team.get("division") or team.get("div")
+
             if self.repo:
                 team_record = self.repo.get_team(team_key)
                 if not team_record:
@@ -364,10 +374,8 @@ class StandingsCollector:
                             "team_id": team_key,
                             "name": team_name or team_key,
                             "abbreviation": team.get("abbreviation", team_key[:3]).upper(),
-                            "conference": normalize_conference(
-                                team.get("conference") or team.get("conf")
-                            ),
-                            "division": team.get("division") or team.get("div"),
+                            "conference": conference,
+                            "division": division,
                         }
                     )
 
@@ -392,29 +400,59 @@ class StandingsCollector:
             home_record = team.get("home", team.get("home_record", ""))
             away_record = team.get("away", team.get("road", team.get("away_record", "")))
 
+            # Parse home/away records into wins/losses
+            home_wins, home_losses = parse_record(home_record)
+            away_wins, away_losses = parse_record(away_record)
+
             # Parse conference/division records (string)
             conference_record = team.get("conference_record", team.get("conf_record", ""))
             division_record = team.get("division_record", team.get("div_record", ""))
 
-            # Parse streak
+            # Parse streak into type and length
             streak_str = team.get("streak", team.get("strk", ""))
+            streak_type, streak_length = parse_streak(streak_str)
+
+            # Parse last_10 record
+            last_10_str = team.get("last_10", team.get("l10", ""))
+            last_10_wins, last_10_losses = parse_record(last_10_str)
 
             # Parse games behind
             gb = parse_games_behind(team.get("gb", team.get("games_behind")))
+
+            # Get rank_conference from API data
+            rank_conference = team.get("rank_conference", team.get("conf_rank"))
+            if rank_conference is not None:
+                try:
+                    rank_conference = int(rank_conference)
+                except (ValueError, TypeError):
+                    rank_conference = None
 
             return {
                 "team_id": team_record.id,
                 "season": self.season,
                 "date": self.snapshot_date,
+                "snapshot_date": self.snapshot_date,
+                "rank_overall": rank,
+                "rank_conference": rank_conference,
+                "conference": conference,
+                "division": division,
                 "wins": wins,
                 "losses": losses,
                 "win_pct": round(win_pct, 3),
                 "games_behind": gb,
                 "home_record": home_record or None,
                 "away_record": away_record or None,
+                "home_wins": home_wins,
+                "home_losses": home_losses,
+                "away_wins": away_wins,
+                "away_losses": away_losses,
                 "conference_record": conference_record or None,
                 "division_record": division_record or None,
                 "streak": streak_str or None,
+                "streak_type": streak_type,
+                "streak_length": streak_length,
+                "last_10_wins": last_10_wins,
+                "last_10_losses": last_10_losses,
             }
 
         except Exception as e:
@@ -492,13 +530,25 @@ class StandingsCollector:
             "games_behind",
             "home_record",
             "away_record",
+            "home_wins",
+            "home_losses",
+            "away_wins",
+            "away_losses",
             "conference_record",
             "division_record",
             "streak",
+            "streak_type",
+            "streak_length",
+            "last_10_wins",
+            "last_10_losses",
+            "rank_overall",
+            "rank_conference",
+            "conference",
+            "division",
         ]
 
         for field_name in fields_to_check:
-            if getattr(existing, field_name) != standing_data.get(field_name):
+            if getattr(existing, field_name, None) != standing_data.get(field_name):
                 return True, "update"
 
         return False, "skip"

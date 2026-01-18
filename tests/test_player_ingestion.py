@@ -300,8 +300,9 @@ class TestTeamChangeHistory:
         bos_roster = repo.get_team_roster_by_abbr("bos", season)
         assert len(bos_roster) == 2
 
+        # player_id is now stored as string
         player_ids = {p.player_id for p in bos_roster}
-        assert player_ids == {1, 2}
+        assert player_ids == {"1", "2"}
 
 
 class TestRateLimiter:
@@ -480,7 +481,8 @@ class TestPlayerRecordSchema:
 
         player = repo.get_player_by_id(12345)
 
-        assert player.player_id == 12345
+        # player_id is now stored as string
+        assert player.player_id == "12345"
         assert player.name == "Test Player"
         assert player.position == "PG"
         assert player.age == 25
