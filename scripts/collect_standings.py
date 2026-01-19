@@ -38,6 +38,8 @@ from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
 from src.statpal.client import StatPalClient
+from src.utils.rate_limiter import RateLimiter
+from src.utils.retry import retry_with_backoff
 
 load_dotenv()
 
@@ -288,6 +290,7 @@ class StandingsCollector:
         dry_run: bool = False,
         notify_webhook: str | None = None,
         use_mock: bool = False,
+        rate_limiter: RateLimiter | None = None,
     ):
         """
         Initialize the standings collector.
@@ -302,6 +305,7 @@ class StandingsCollector:
         self.dry_run = dry_run
         self.use_mock = use_mock
         self.notify_webhook = notify_webhook or os.getenv("SLACK_WEBHOOK_URL")
+        self.rate_limiter = rate_limiter
 
         self.stats = CollectionStats()
         self._notification_sent = False  # Prevent duplicate notifications
@@ -359,28 +363,11 @@ class StandingsCollector:
                 logger.warning(f"Could not determine team identity: {team}")
                 return None
 
-            team_key = str(team_api_id) if team_api_id else team_name[:3].lower()
-            team_record = None
-
-            # Get conference and division from team data
-            conference = normalize_conference(team.get("conference") or team.get("conf"))
-            division = team.get("division") or team.get("div")
-
-            if self.repo:
-                team_record = self.repo.get_team(team_key)
-                if not team_record:
-                    team_record = self.repo.upsert_team(
-                        {
-                            "team_id": team_key,
-                            "name": team_name or team_key,
-                            "abbreviation": team.get("abbreviation", team_key[:3]).upper(),
-                            "conference": conference,
-                            "division": division,
-                        }
-                    )
-
-            if not team_record:
-                logger.warning(f"Team not found/created for: {team_name} ({team_key})")
+            # Parse conference
+            raw_conference = team.get("conference") or team.get("conf")
+            conference = normalize_conference(raw_conference)
+            if not conference:
+                logger.warning(f"Invalid conference for team {team_name}: {raw_conference}")
                 return None
 
             # Parse overall record
@@ -576,7 +563,16 @@ class StandingsCollector:
                 response = generate_mock_standings()
             else:
                 logger.info("Fetching standings from StatPal API...")
-                response = self.client.get_standings(use_cache=False)
+                if self.rate_limiter:
+                    wait_time = self.rate_limiter.wait()
+                    if wait_time > 0:
+                        logger.info(f"Rate limiter waited {wait_time:.1f}s")
+
+                response = retry_with_backoff(
+                    self.client.get_standings,
+                    kwargs={"use_cache": False},
+                    logger=logger,
+                )
 
             # Extract teams from response
             teams = self._extract_teams_from_response(response)
@@ -623,7 +619,11 @@ class StandingsCollector:
                 # Perform upsert (T6)
                 if not self.dry_run and self.repo:
                     try:
-                        self.repo.upsert_standing(standing_data)
+                        retry_with_backoff(
+                            self.repo.upsert_standing,
+                            args=(standing_data,),
+                            logger=logger,
+                        )
                     except Exception as e:
                         logger.error(
                             f"Failed to upsert standing for team {standing_data['team_id']}: {e}"

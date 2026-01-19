@@ -22,7 +22,7 @@ Usage:
 
 Schedule:
     Designed to run daily via cron or GitHub Actions.
-    Total runtime with default interval: ~3 minutes (30 teams * 6s spacing)
+    Total runtime with default interval: ~3 hours (30 teams * 6 min spacing)
 """
 
 import argparse
@@ -41,6 +41,8 @@ from dotenv import load_dotenv
 from src.db.repository import DatabaseRepository
 from src.statpal.client import StatPalClient
 from src.teams import TEAM_FULL_NAMES, get_team_abbreviations, get_team_name
+from src.utils.rate_limiter import RateLimiter
+from src.utils.retry import retry_with_backoff
 
 load_dotenv()
 
@@ -208,9 +210,10 @@ class PlayerStatsIngester:
         self,
         season: int,
         dry_run: bool = False,
-        interval_seconds: float = 6.0,
+        interval_seconds: float = 360.0,
         use_mock: bool = False,
         notify_webhook: str | None = None,
+        rate_limiter: RateLimiter | None = None,
     ):
         """
         Initialize player stats ingester.
@@ -226,6 +229,9 @@ class PlayerStatsIngester:
         self.dry_run = dry_run
         self.use_mock = use_mock
         self.interval_seconds = interval_seconds
+        self.rate_limiter = rate_limiter
+        if self.rate_limiter is not None:
+            self.interval_seconds = self.rate_limiter.interval_seconds
 
         self.client = StatPalClient()
         self.repo = DatabaseRepository() if not dry_run else None
@@ -247,7 +253,12 @@ class PlayerStatsIngester:
         if self.use_mock:
             return generate_mock_team_stats(team_abbr)
         else:
-            return self.client.get_team_stats_by_abbr(team_abbr, use_cache=False)
+            return retry_with_backoff(
+                self.client.get_team_stats_by_abbr,
+                args=(team_abbr,),
+                kwargs={"use_cache": False},
+                logger=logger,
+            )
 
     def _ingest_team(self, team_abbr: str) -> TeamStatsIngestionStats:
         """
@@ -290,7 +301,11 @@ class PlayerStatsIngester:
 
                 if not self.dry_run and self.repo:
                     try:
-                        _, action = self.repo.upsert_player_season_stats(stats_data)
+                        _, action = retry_with_backoff(
+                            self.repo.upsert_player_season_stats,
+                            args=(stats_data,),
+                            logger=logger,
+                        )
 
                         if action == "inserted":
                             stats.players_inserted += 1
@@ -342,8 +357,12 @@ class PlayerStatsIngester:
             logger.info("[MOCK MODE] Using mock data instead of API")
 
         for i, team_abbr in enumerate(teams):
-            # Rate limit (wait before call, except first)
-            if i > 0 and self.interval_seconds > 0:
+            # Rate limit (wait before call)
+            if self.rate_limiter is not None:
+                wait_time = self.rate_limiter.wait()
+                if wait_time > 0:
+                    logger.info(f"Rate limiter waited {wait_time:.1f}s")
+            elif i > 0 and self.interval_seconds > 0:
                 time.sleep(self.interval_seconds)
 
             team_stats = self._ingest_team(team_abbr)
@@ -351,7 +370,10 @@ class PlayerStatsIngester:
 
             # Progress update every 5 teams
             if (i + 1) % 5 == 0:
-                logger.info(f"Progress: {i + 1}/{len(teams)} teams processed")
+                progress_pct = (i + 1) / len(teams) * 100
+                logger.info(
+                    f"Progress: {i + 1}/{len(teams)} teams processed " f"({progress_pct:.0f}%)"
+                )
 
         self.stats.log_summary()
         return self.stats
@@ -410,8 +432,8 @@ def main():
     parser.add_argument(
         "--interval-seconds",
         type=float,
-        default=6.0,
-        help="Seconds between API calls (default: 6)",
+        default=360.0,
+        help="Seconds between API calls (default: 360)",
     )
     parser.add_argument(
         "--notify-on-failure",

@@ -27,7 +27,6 @@ from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
 from src.statpal.client import StatPalClient
-from src.utils.hashing import generate_deterministic_id, generate_game_id
 
 load_dotenv()
 
@@ -160,6 +159,7 @@ class DailyCollector:
         dry_run: bool = False,
         notify_webhook: str | None = None,
         days: int = 7,
+        rate_limiter: RateLimiter | None = None,
     ):
         """
         Initialize the daily collector.
@@ -174,6 +174,7 @@ class DailyCollector:
         self.dry_run = dry_run
         self.notify_webhook = notify_webhook or os.getenv("SLACK_WEBHOOK_URL")
         self.days = min(max(days, 1), 7)  # Clamp to 1-7
+        self.rate_limiter = rate_limiter
 
         self.stats = CollectionStats()
         self._notification_sent = False  # Prevent duplicate notifications
@@ -321,7 +322,17 @@ class DailyCollector:
 
         try:
             logger.info(f"Fetching games for {day_offset}...")
-            response = self.client.get_daily_games(day_offset, use_cache=False)
+            if self.rate_limiter:
+                wait_time = self.rate_limiter.wait()
+                if wait_time > 0:
+                    logger.info(f"Rate limiter waited {wait_time:.1f}s")
+
+            response = retry_with_backoff(
+                self.client.get_daily_games,
+                args=(day_offset,),
+                kwargs={"use_cache": False},
+                logger=logger,
+            )
 
             # Extract matches
             matches = response.get("scores", {}).get("tournament", {}).get("match", [])
@@ -352,7 +363,11 @@ class DailyCollector:
 
                 if not self.dry_run and self.repo:
                     try:
-                        self.repo.upsert_game(game_data)
+                        retry_with_backoff(
+                            self.repo.upsert_game,
+                            args=(game_data,),
+                            logger=logger,
+                        )
                     except Exception as e:
                         logger.error(f"Failed to upsert game {game_data['game_id']}: {e}")
                         self.stats.errors += 1

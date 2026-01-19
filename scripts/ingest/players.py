@@ -40,6 +40,7 @@ from src.db.repository import DatabaseRepository
 from src.statpal.client import StatPalClient
 from src.teams import TEAM_FULL_NAMES, get_team_abbreviations, get_team_name
 from src.utils.rate_limiter import RateLimiter
+from src.utils.retry import retry_with_backoff
 
 load_dotenv()
 
@@ -232,6 +233,7 @@ class PlayerRosterIngester:
         interval_seconds: float = 360.0,
         use_mock: bool = False,
         notify_webhook: str | None = None,
+        rate_limiter: RateLimiter | None = None,
     ):
         """
         Initialize player roster ingester.
@@ -250,7 +252,8 @@ class PlayerRosterIngester:
 
         self.client = StatPalClient()
         self.repo = DatabaseRepository() if not dry_run else None
-        self.rate_limiter = RateLimiter(interval_seconds=interval_seconds)
+        self.rate_limiter = rate_limiter or RateLimiter(interval_seconds=interval_seconds)
+        self.interval_seconds = self.rate_limiter.interval_seconds
         self.notify_webhook = notify_webhook or os.getenv("SLACK_WEBHOOK_URL")
 
         self.stats = IngestionStats()
@@ -269,7 +272,12 @@ class PlayerRosterIngester:
         if self.use_mock:
             response = generate_mock_roster(team_abbr)
         else:
-            response = self.client.get_roster_by_abbr(team_abbr, use_cache=False)
+            response = retry_with_backoff(
+                self.client.get_roster_by_abbr,
+                args=(team_abbr,),
+                kwargs={"use_cache": False},
+                logger=logger,
+            )
 
         # Extract players from various response formats
         players = response.get("players") or response.get("roster") or []
@@ -305,10 +313,14 @@ class PlayerRosterIngester:
 
                 if not self.dry_run and self.repo:
                     try:
-                        _, action = self.repo.upsert_player_roster(
-                            player_data=player_data,
-                            team_abbr=team_abbr,
-                            season=self.season,
+                        _, action = retry_with_backoff(
+                            self.repo.upsert_player_roster,
+                            kwargs={
+                                "player_data": player_data,
+                                "team_abbr": team_abbr,
+                                "season": self.season,
+                            },
+                            logger=logger,
                         )
 
                         if action == "inserted":
@@ -365,18 +377,20 @@ class PlayerRosterIngester:
         logger.info(f"Estimated total time: {estimated_time / 60:.1f} minutes")
 
         for i, team_abbr in enumerate(teams):
-            # Rate limit (waits before call, except first)
-            if i > 0:
-                wait_time = self.rate_limiter.wait()
-                if wait_time > 0:
-                    logger.debug(f"Rate limiter waited {wait_time:.1f}s")
+            # Rate limit (wait before call)
+            wait_time = self.rate_limiter.wait()
+            if wait_time > 0:
+                logger.info(f"Rate limiter waited {wait_time:.1f}s")
 
             team_stats = self._ingest_team(team_abbr)
             self.stats.add_team_stats(team_stats)
 
             # Progress update every 5 teams
             if (i + 1) % 5 == 0:
-                logger.info(f"Progress: {i + 1}/{len(teams)} teams processed")
+                progress_pct = (i + 1) / len(teams) * 100
+                logger.info(
+                    f"Progress: {i + 1}/{len(teams)} teams processed " f"({progress_pct:.0f}%)"
+                )
 
         self.stats.log_summary()
         return self.stats
