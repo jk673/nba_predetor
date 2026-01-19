@@ -370,6 +370,9 @@ class StandingsCollector:
                 logger.warning(f"Invalid conference for team {team_name}: {raw_conference}")
                 return None
 
+            # Parse division
+            division = team.get("division") or team.get("div")
+
             # Parse overall record
             wins = team.get("wins", team.get("w", 0))
             losses = team.get("losses", team.get("l", 0))
@@ -415,7 +418,7 @@ class StandingsCollector:
                     rank_conference = None
 
             return {
-                "team_id": team_record.id,
+                "team_id": int(team_api_id) if team_api_id else None,
                 "season": self.season,
                 "date": self.snapshot_date,
                 "snapshot_date": self.snapshot_date,

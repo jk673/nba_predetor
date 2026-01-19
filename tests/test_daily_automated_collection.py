@@ -542,12 +542,19 @@ class TestLogging:
             interval_seconds=0,
         )
 
-        with caplog.at_level(logging.INFO):
-            summary = orchestrator.run_all()
-            summary.log_summary(orchestrator.logger)
+        # Enable propagation temporarily so caplog can capture records
+        original_propagate = orchestrator.logger.propagate
+        orchestrator.logger.propagate = True
 
-        # Check for JSON stats in logs
-        assert any("STATS_JSON:" in record.message for record in caplog.records)
+        try:
+            with caplog.at_level(logging.INFO, logger="daily_collection"):
+                summary = orchestrator.run_all()
+                summary.log_summary(orchestrator.logger)
+
+            # Check for JSON stats in logs
+            assert any("STATS_JSON:" in record.message for record in caplog.records)
+        finally:
+            orchestrator.logger.propagate = original_propagate
 
 
 # ============================================================================
