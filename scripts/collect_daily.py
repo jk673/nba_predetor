@@ -27,6 +27,9 @@ from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
 from src.statpal.client import StatPalClient
+from src.utils.hashing import generate_deterministic_id, generate_game_id
+from src.utils.rate_limiter import RateLimiter
+from src.utils.retry import retry_with_backoff
 
 load_dotenv()
 
