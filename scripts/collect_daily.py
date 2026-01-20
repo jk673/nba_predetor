@@ -25,12 +25,16 @@ import os
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Dict, Optional, cast
 
 import requests
 from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
+from src.statpal.client import StatPalClient
+from src.utils.hashing import generate_deterministic_id, generate_game_id
+from src.utils.rate_limiter import RateLimiter
+from src.utils.retry import retry_with_backoff
 from src.validation.data_validator import run_validation
 
 load_dotenv()
@@ -277,7 +281,7 @@ class DailyCollector:
                 existing = self.repo.upsert_team(
                     {"team_id": team_id, "name": team_name, "abbreviation": abbr}
                 )
-            return existing.id
+            return cast(int, existing.id)
 
         # Fallback for dry-run mode: use deterministic hash
         return generate_deterministic_id(team_name, max_value=1_000_000)
