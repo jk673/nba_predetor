@@ -8,6 +8,11 @@ inserted or updated.
 
 Usage:
     python -m scripts.collect_daily [--days N] [--dry-run] [--notify-on-failure]
+    python -m scripts.collect_daily --skip-validation  # Skip validation after collection
+
+Note:
+    Validation runs automatically by default after collection (AC5).
+    Use --skip-validation to disable this behavior.
 
 Schedule:
     Designed to run daily at 9 AM KST via GitHub Actions cron job.
@@ -27,6 +32,7 @@ from dotenv import load_dotenv
 
 from src.statpal.client import StatPalClient
 from src.db.repository import DatabaseRepository
+from src.validation.data_validator import run_validation
 
 load_dotenv()
 
@@ -38,16 +44,18 @@ logger = logging.getLogger(__name__)
 
 
 # Status values that indicate a completed game
-COMPLETED_STATUSES = frozenset({
-    "Finished",
-    "FT",
-    "Final",
-    "Ended",
-    "After Over Time",
-    "AOT",
-    "After OT",
-    "OT",
-})
+COMPLETED_STATUSES = frozenset(
+    {
+        "Finished",
+        "FT",
+        "Final",
+        "Ended",
+        "After Over Time",
+        "AOT",
+        "After OT",
+        "OT",
+    }
+)
 
 
 @dataclass
@@ -60,7 +68,7 @@ class CollectionStats:
     skipped_existing: int = 0
     skipped_not_finished: int = 0
     errors: int = 0
-    day_stats: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    day_stats: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert stats to dictionary for logging."""
@@ -88,9 +96,11 @@ class CollectionStats:
         logger.info("-" * 60)
         logger.info("Per-day breakdown:")
         for day, stats in sorted(self.day_stats.items()):
-            logger.info(f"  {day}: fetched={stats.get('fetched', 0)}, "
-                       f"inserted={stats.get('inserted', 0)}, "
-                       f"updated={stats.get('updated', 0)}")
+            logger.info(
+                f"  {day}: fetched={stats.get('fetched', 0)}, "
+                f"inserted={stats.get('inserted', 0)}, "
+                f"updated={stats.get('updated', 0)}"
+            )
         logger.info("=" * 60)
 
         # Structured JSON log for machine parsing
@@ -104,7 +114,11 @@ def normalize_status(raw_status: Optional[str]) -> str:
 
     # Direct match
     if raw_status in COMPLETED_STATUSES:
-        return "Finished" if raw_status not in {"After Over Time", "AOT", "After OT", "OT"} else "After Over Time"
+        return (
+            "Finished"
+            if raw_status not in {"After Over Time", "AOT", "After OT", "OT"}
+            else "After Over Time"
+        )
 
     # Case-insensitive check
     raw_lower = raw_status.lower()
@@ -173,7 +187,7 @@ class DailyCollector:
         """Get the list of day offsets to process based on configured days."""
         return [f"d-{i}" for i in range(1, self.days + 1)]
 
-    def _parse_match(self, match: Dict, day_offset: str) -> Optional[Dict]:
+    def _parse_match(self, match: Dict, _day_offset: str) -> Optional[Dict]:
         """
         Parse a match from API response into game record format.
 
@@ -281,10 +295,12 @@ class DailyCollector:
             return True, "insert"
 
         # Check if we need to update (scores changed or status changed)
-        if (existing.home_team_score != game_data["home_team_score"] or
-            existing.away_team_score != game_data["away_team_score"] or
-            existing.status != game_data["status"] or
-            not existing.is_completed):
+        if (
+            existing.home_team_score != game_data["home_team_score"]
+            or existing.away_team_score != game_data["away_team_score"]
+            or existing.status != game_data["status"]
+            or existing.is_completed is False
+        ):
             return True, "update"
 
         return False, "skip_existing"
@@ -306,11 +322,14 @@ class DailyCollector:
             response = self.client.get_daily_games(day_offset, use_cache=False)
 
             # Extract matches
-            matches = (
-                response.get("scores", {}).get("tournament", {}).get("match", [])
-            )
+            matches = response.get("scores", {}).get("tournament", {}).get("match", [])
             if not matches:
                 matches = response.get("matches", [])
+
+            # Normalize matches to list if single dict returned
+            # Some APIs return a single object (dict) instead of list when there's only one match
+            if isinstance(matches, dict):
+                matches = [matches]
 
             day_stats["fetched"] = len(matches)
             self.stats.total_fetched += len(matches)
@@ -322,7 +341,7 @@ class DailyCollector:
                 if not game_data:
                     continue
 
-                should_upsert, action = self._should_upsert(game_data)
+                _should_upsert, action = self._should_upsert(game_data)
 
                 if action == "skip_not_finished":
                     self.stats.skipped_not_finished += 1
@@ -405,8 +424,8 @@ class DailyCollector:
         try:
             payload = {
                 "text": f":warning: *NBA Daily Collection Failed*\n"
-                       f"```\n{error_message}\n```\n"
-                       f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
+                f"```\n{error_message}\n```\n"
+                f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
             }
 
             response = requests.post(
@@ -425,11 +444,125 @@ class DailyCollector:
             return False
 
 
+def fetch_expected_game_count(target_date) -> Optional[int]:
+    """
+    Fetch expected game count from StatPal API for a given date.
+
+    AC2: expected_games가 None일 때 자동으로 API에서 예상 경기 수 조회
+
+    Args:
+        target_date: Date to fetch expected game count for
+
+    Returns:
+        Expected game count or None if lookup fails
+    """
+    from datetime import date
+
+    try:
+        client = StatPalClient()
+
+        # Calculate day offset from today
+        today = date.today()
+        delta = (target_date - today).days
+
+        # Map to day offset format (d-1, d-2, etc. for past; d1, d2, etc. for future)
+        if delta < 0:
+            day_offset = f"d{delta}"  # e.g., d-1 for yesterday
+        elif delta > 0:
+            day_offset = f"d{delta}"  # e.g., d1 for tomorrow
+        else:
+            day_offset = "d0"  # today (may not be supported, fallback to d-1)
+
+        logger.info(
+            f"Fetching expected game count from API for {target_date} (offset: {day_offset})"
+        )
+
+        response = client.get_daily_games(day_offset, use_cache=True)
+
+        # Extract matches from response
+        matches = response.get("scores", {}).get("tournament", {}).get("match", [])
+        if not matches:
+            matches = response.get("matches", [])
+
+        # Normalize matches to list if single dict returned
+        # Some APIs return a single object (dict) instead of list when there's only one match
+        if isinstance(matches, dict):
+            matches = [matches]
+
+        expected_count = len(matches)
+        logger.info(f"API reports {expected_count} games for {target_date}")
+
+        return expected_count
+
+    except Exception as e:
+        logger.warning(f"Failed to fetch expected game count from API: {e}")
+        return None
+
+
+def run_post_collection_validation(
+    dry_run: bool = False,
+    expected_games: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Run validation after data collection.
+
+    This integrates the validation process with the daily collection workflow.
+    AC5: 검증 프로세스가 일별 수집 프로세스와 연동되어 자동 실행되어야 한다
+    AC2: expected_games가 None이면 API에서 자동으로 조회
+
+    Args:
+        dry_run: If True, don't send alerts
+        expected_games: Optional expected game count for yesterday.
+                       If None, automatically fetched from StatPal API.
+
+    Returns:
+        Validation result dictionary
+    """
+    from datetime import date, timedelta
+    from pathlib import Path
+
+    logger.info("=" * 60)
+    logger.info("RUNNING POST-COLLECTION VALIDATION")
+    logger.info("=" * 60)
+
+    yesterday = date.today() - timedelta(days=1)
+
+    # AC2: Auto-lookup expected games if not provided
+    if expected_games is None:
+        logger.info("expected_games not provided, fetching from API...")
+        expected_games = fetch_expected_game_count(yesterday)
+        if expected_games is not None:
+            logger.info(f"Using API-fetched expected_games: {expected_games}")
+        else:
+            logger.warning(
+                "Could not fetch expected_games from API, game count check will be skipped"
+            )
+
+    try:
+        result = run_validation(
+            target_date=yesterday,
+            expected_games=expected_games,
+            config_path=Path("configs/validation.yaml"),
+            dry_run=dry_run,
+        )
+
+        if result.get("success"):
+            logger.info(f"Validation completed: status={result.get('overall_status')}")
+            if result.get("alerts", 0) > 0:
+                logger.warning(f"Validation detected {result['alerts']} anomalies")
+        else:
+            logger.error(f"Validation failed: {result.get('error')}")
+
+        return result
+
+    except Exception as e:
+        logger.error(f"Post-collection validation error: {e}")
+        return {"success": False, "error": str(e)}
+
+
 def main():
     """Main entry point for daily collection script."""
-    parser = argparse.ArgumentParser(
-        description="Collect daily NBA match results from StatPal API"
-    )
+    parser = argparse.ArgumentParser(description="Collect daily NBA match results from StatPal API")
     parser.add_argument(
         "--days",
         type=int,
@@ -445,6 +578,16 @@ def main():
         "--notify-on-failure",
         action="store_true",
         help="Send notification on failure",
+    )
+    parser.add_argument(
+        "--skip-validation",
+        action="store_true",
+        help="Skip validation checks after collection (validation runs by default)",
+    )
+    parser.add_argument(
+        "--expected-games",
+        type=int,
+        help="Expected number of games for validation (optional)",
     )
     parser.add_argument(
         "--verbose",
@@ -481,6 +624,51 @@ def main():
             sys.exit(1)
 
         logger.info("Collection completed successfully")
+
+        # AC5: Run validation after collection by default (자동 실행)
+        # Use --skip-validation to disable
+        if not args.skip_validation:
+            validation_result = run_post_collection_validation(
+                dry_run=args.dry_run,
+                expected_games=args.expected_games,
+            )
+
+            if not validation_result.get("success"):
+                logger.error("Post-collection validation failed")
+                if args.notify_on_failure:
+                    collector.send_failure_notification(
+                        f"Validation failed: {validation_result.get('error', 'Unknown error')}"
+                    )
+                sys.exit(1)
+
+            # AC4: threshold 기반 alerting - threshold를 초과한 alert가 있을 때만 실패 처리
+            # validation_result["alerts"]는 threshold를 초과한 alert만 포함
+            # (NotificationService.check_and_notify에서 threshold 비교 후 생성)
+            alerts_count = validation_result.get("alerts", 0)
+            overall_status = validation_result.get("overall_status", "pass")
+
+            if alerts_count > 0:
+                # Threshold를 초과한 alert가 있으므로 실패 처리
+                logger.warning(
+                    f"Validation completed with {alerts_count} threshold-exceeded alerts "
+                    f"(overall_status: {overall_status})"
+                )
+                if args.notify_on_failure:
+                    checks = validation_result.get("checks", {})
+                    collector.send_failure_notification(
+                        f"Validation failed: {checks.get('failed', 0)} checks failed, "
+                        f"{alerts_count} alerts triggered (threshold exceeded)"
+                    )
+                sys.exit(1)
+            elif overall_status == "fail":
+                # overall_status는 fail이지만 threshold를 초과한 alert는 없음
+                # (e.g., 설정에서 높은 threshold를 사용하는 경우)
+                # 이 경우는 warning만 남기고 성공으로 처리 (AC4: threshold-based alerting)
+                logger.warning(
+                    f"Validation status is '{overall_status}' but no alerts exceeded threshold. "
+                    "Treating as success per AC4 threshold-based alerting policy."
+                )
+
         sys.exit(0)
 
     except Exception as e:
