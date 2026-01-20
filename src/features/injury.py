@@ -3,7 +3,6 @@ Injury impact feature extraction.
 """
 
 import logging
-from typing import List, Optional
 
 from ..statpal.client import StatPalClient
 from ..statpal.models import Player
@@ -18,7 +17,7 @@ class InjuryFeatureExtractor:
     Calculates impact of injured players based on their importance to the team.
     """
 
-    def __init__(self, api_client: Optional[StatPalClient] = None):
+    def __init__(self, api_client: StatPalClient | None = None):
         """
         Initialize injury feature extractor.
 
@@ -70,7 +69,7 @@ class InjuryFeatureExtractor:
             logger.error(f"Failed to calculate injury impact for team {team_id}: {e}")
             return 0.0
 
-    def get_injured_top_players(self, team_id: int, top_n: int = 5) -> List[Player]:
+    def get_injured_top_players(self, team_id: int, top_n: int = 5) -> list[Player]:
         """
         Get injured players who are among the team's top performers.
 

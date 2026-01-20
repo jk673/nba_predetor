@@ -3,10 +3,9 @@ Evaluation metrics for prediction quality.
 """
 
 import logging
-from typing import List, Dict, Tuple
 
 import numpy as np
-from sklearn.metrics import accuracy_score, log_loss, brier_score_loss, roc_auc_score
+from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +64,7 @@ def calculate_calibration(
     predictions: np.ndarray,
     actuals: np.ndarray,
     n_bins: int = 10,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Calculate calibration curve.
 
@@ -100,8 +99,8 @@ def calculate_calibration(
 def evaluate_predictions(
     predictions: np.ndarray,
     actuals: np.ndarray,
-    labels: List[str] = None,
-) -> Dict[str, float]:
+    labels: list[str] = None,
+) -> dict[str, float]:
     """
     Comprehensive evaluation of predictions.
 
@@ -137,9 +136,9 @@ def evaluate_predictions(
 
 
 def compare_models(
-    predictions_dict: Dict[str, np.ndarray],
+    predictions_dict: dict[str, np.ndarray],
     actuals: np.ndarray,
-) -> Dict[str, Dict[str, float]]:
+) -> dict[str, dict[str, float]]:
     """
     Compare multiple models on the same dataset.
 

@@ -31,16 +31,17 @@ import logging
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, date
-from typing import Dict, List, Optional, Any
+from datetime import date, datetime
+from typing import Any
 
 import requests
 from dotenv import load_dotenv
 
-from src.statpal.client import StatPalClient
 from src.db.repository import DatabaseRepository
-from src.teams import get_team_abbreviations, get_team_name, TEAM_FULL_NAMES
+from src.statpal.client import StatPalClient
+from src.teams import TEAM_FULL_NAMES, get_team_abbreviations, get_team_name
 from src.utils.rate_limiter import RateLimiter
+from src.utils.retry import retry_with_backoff
 
 load_dotenv()
 
@@ -71,7 +72,7 @@ STATUS_NORMALIZATION = {
 }
 
 
-def normalize_status(raw_status: Optional[str]) -> str:
+def normalize_status(raw_status: str | None) -> str:
     """
     Normalize injury status to one of two values: "Sidelined" or "GTD".
 
@@ -118,8 +119,8 @@ class IngestionStats:
     total_injuries_updated: int = 0
     total_injuries_resolved: int = 0
     total_errors: int = 0
-    team_stats: Dict[str, TeamIngestionStats] = field(default_factory=dict)
-    error_details: List[str] = field(default_factory=list)
+    team_stats: dict[str, TeamIngestionStats] = field(default_factory=dict)
+    error_details: list[str] = field(default_factory=list)
 
     def add_team_stats(self, stats: TeamIngestionStats) -> None:
         """Add stats for a team."""
@@ -131,7 +132,7 @@ class IngestionStats:
         self.total_injuries_resolved += stats.injuries_resolved
         self.total_errors += stats.errors
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
         return {
             "total_teams": self.total_teams,
@@ -173,7 +174,7 @@ def get_current_season() -> int:
         return today.year - 1
 
 
-def parse_injury_data(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def parse_injury_data(raw: dict[str, Any]) -> dict[str, Any] | None:
     """
     Parse raw API response into injury data dict.
 
@@ -238,7 +239,7 @@ def parse_injury_data(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
-def generate_mock_injuries(team_abbr: str) -> Dict[str, Any]:
+def generate_mock_injuries(team_abbr: str) -> dict[str, Any]:
     """
     Generate mock injury data for testing.
 
@@ -249,11 +250,7 @@ def generate_mock_injuries(team_abbr: str) -> Dict[str, Any]:
         Mock injury response
     """
     # Generate 2-4 mock injuries per team
-    team_idx = (
-        list(TEAM_FULL_NAMES.keys()).index(team_abbr)
-        if team_abbr in TEAM_FULL_NAMES
-        else 0
-    )
+    team_idx = list(TEAM_FULL_NAMES.keys()).index(team_abbr) if team_abbr in TEAM_FULL_NAMES else 0
     base_id = team_idx * 100 + 500  # Offset from players
 
     statuses = ["Out", "Questionable", "GTD", "Doubtful"]
@@ -285,7 +282,8 @@ class InjuryIngester:
         dry_run: bool = False,
         interval_seconds: float = 360.0,
         use_mock: bool = False,
-        notify_webhook: Optional[str] = None,
+        notify_webhook: str | None = None,
+        rate_limiter: RateLimiter | None = None,
     ):
         """
         Initialize injury ingester.
@@ -304,13 +302,14 @@ class InjuryIngester:
 
         self.client = StatPalClient()
         self.repo = DatabaseRepository() if not dry_run else None
-        self.rate_limiter = RateLimiter(interval_seconds=interval_seconds)
+        self.rate_limiter = rate_limiter or RateLimiter(interval_seconds=interval_seconds)
+        self.interval_seconds = self.rate_limiter.interval_seconds
         self.notify_webhook = notify_webhook or os.getenv("SLACK_WEBHOOK_URL")
 
         self.stats = IngestionStats()
         self._notification_sent = False
 
-    def _fetch_injuries(self, team_abbr: str) -> List[Dict[str, Any]]:
+    def _fetch_injuries(self, team_abbr: str) -> list[dict[str, Any]]:
         """
         Fetch injuries for a team.
 
@@ -323,7 +322,12 @@ class InjuryIngester:
         if self.use_mock:
             response = generate_mock_injuries(team_abbr)
         else:
-            response = self.client.get_injuries_by_abbr(team_abbr, use_cache=False)
+            response = retry_with_backoff(
+                self.client.get_injuries_by_abbr,
+                args=(team_abbr,),
+                kwargs={"use_cache": False},
+                logger=logger,
+            )
 
         # Extract injuries from various response formats
         injuries = response.get("injuries") or response.get("players") or []
@@ -365,9 +369,13 @@ class InjuryIngester:
 
                 if not self.dry_run and self.repo:
                     try:
-                        _, action = self.repo.upsert_injury(
-                            injury_data=injury_data,
-                            detected_at=detected_at,
+                        _, action = retry_with_backoff(
+                            self.repo.upsert_injury,
+                            kwargs={
+                                "injury_data": injury_data,
+                                "detected_at": detected_at,
+                            },
+                            logger=logger,
                         )
 
                         if action == "inserted":
@@ -395,10 +403,14 @@ class InjuryIngester:
 
             # Resolve injuries for players no longer in the list
             if not self.dry_run and self.repo:
-                resolved = self.repo.resolve_missing_injuries(
-                    team_abbr=team_abbr,
-                    current_player_ids=current_player_ids,
-                    resolved_at=detected_at,
+                resolved = retry_with_backoff(
+                    self.repo.resolve_missing_injuries,
+                    kwargs={
+                        "team_abbr": team_abbr,
+                        "current_player_ids": current_player_ids,
+                        "resolved_at": detected_at,
+                    },
+                    logger=logger,
                 )
                 stats.injuries_resolved = resolved
                 if resolved > 0:
@@ -442,18 +454,20 @@ class InjuryIngester:
         logger.info(f"Estimated total time: {estimated_time / 60:.1f} minutes")
 
         for i, team_abbr in enumerate(teams):
-            # Rate limit (waits before call, except first)
-            if i > 0:
-                wait_time = self.rate_limiter.wait()
-                if wait_time > 0:
-                    logger.debug(f"Rate limiter waited {wait_time:.1f}s")
+            # Rate limit (wait before call)
+            wait_time = self.rate_limiter.wait()
+            if wait_time > 0:
+                logger.info(f"Rate limiter waited {wait_time:.1f}s")
 
             team_stats = self._ingest_team(team_abbr)
             self.stats.add_team_stats(team_stats)
 
             # Progress update every 5 teams
             if (i + 1) % 5 == 0:
-                logger.info(f"Progress: {i + 1}/{len(teams)} teams processed")
+                progress_pct = (i + 1) / len(teams) * 100
+                logger.info(
+                    f"Progress: {i + 1}/{len(teams)} teams processed " f"({progress_pct:.0f}%)"
+                )
 
         self.stats.log_summary()
         return self.stats
@@ -492,9 +506,7 @@ class InjuryIngester:
 
 def main():
     """Main entry point for injury ingestion CLI."""
-    parser = argparse.ArgumentParser(
-        description="Ingest NBA injury reports from StatPal API"
-    )
+    parser = argparse.ArgumentParser(description="Ingest NBA injury reports from StatPal API")
     parser.add_argument(
         "--season",
         type=int,

@@ -25,12 +25,11 @@ import os
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, List, Optional, Any
+from typing import Any
 
 import requests
 from dotenv import load_dotenv
 
-from src.statpal.client import StatPalClient
 from src.db.repository import DatabaseRepository
 from src.validation.data_validator import run_validation
 
@@ -70,7 +69,7 @@ class CollectionStats:
     errors: int = 0
     day_stats: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert stats to dictionary for logging."""
         return {
             "total_fetched": self.total_fetched,
@@ -107,7 +106,7 @@ class CollectionStats:
         logger.info(f"STATS_JSON: {json.dumps(self.to_dict())}")
 
 
-def normalize_status(raw_status: Optional[str]) -> str:
+def normalize_status(raw_status: str | None) -> str:
     """Normalize game status to standard values."""
     if not raw_status:
         return "Unknown"
@@ -136,7 +135,7 @@ def is_game_finished(status: str) -> bool:
     return normalized in ("Finished", "After Over Time")
 
 
-def parse_score(score_value: Optional[str]) -> Optional[int]:
+def parse_score(score_value: str | None) -> int | None:
     """Parse score from API response."""
     if score_value is None or score_value == "" or score_value == "-":
         return None
@@ -163,8 +162,9 @@ class DailyCollector:
     def __init__(
         self,
         dry_run: bool = False,
-        notify_webhook: Optional[str] = None,
+        notify_webhook: str | None = None,
         days: int = 7,
+        rate_limiter: RateLimiter | None = None,
     ):
         """
         Initialize the daily collector.
@@ -179,11 +179,12 @@ class DailyCollector:
         self.dry_run = dry_run
         self.notify_webhook = notify_webhook or os.getenv("SLACK_WEBHOOK_URL")
         self.days = min(max(days, 1), 7)  # Clamp to 1-7
+        self.rate_limiter = rate_limiter
 
         self.stats = CollectionStats()
         self._notification_sent = False  # Prevent duplicate notifications
 
-    def _get_day_offsets(self) -> List[str]:
+    def _get_day_offsets(self) -> list[str]:
         """Get the list of day offsets to process based on configured days."""
         return [f"d-{i}" for i in range(1, self.days + 1)]
 
@@ -226,20 +227,18 @@ class DailyCollector:
                 logger.warning(f"Failed to parse date {date_str}: {e}")
                 return None
 
-            # Get match_id
+            # Generate deterministic game_id from match_id or create from date+teams
             match_id = match.get("match_id") or match.get("id")
-            if match_id:
-                try:
-                    game_id = int(match_id)
-                except (ValueError, TypeError):
-                    game_id = abs(hash(f"{date_str}_{home_name}_{away_name}")) % 10000000
-            else:
-                game_id = abs(hash(f"{date_str}_{home_name}_{away_name}")) % 10000000
+            game_id = generate_game_id(
+                date_str=date_str,
+                home_team=home_name,
+                away_team=away_name,
+                match_id=match_id,
+            )
 
             # Parse status
             raw_status = match.get("status", "")
             status = normalize_status(raw_status)
-            is_completed = is_game_finished(raw_status)
 
             # Parse scores
             home_score = parse_score(home.get("totalscore"))
@@ -253,12 +252,13 @@ class DailyCollector:
                 "game_id": game_id,
                 "home_team_id": home_team_id,
                 "away_team_id": away_team_id,
-                "game_date": game_date,
+                "game_date": game_date.date(),
                 "season": get_season_from_date(game_date),
                 "home_team_score": home_score,
                 "away_team_score": away_score,
                 "status": status,
-                "is_completed": is_completed,
+                "is_completed": is_game_finished(status),
+                "venue": match.get("venue") or match.get("stadium"),
             }
 
         except Exception as e:
@@ -266,24 +266,30 @@ class DailyCollector:
             self.stats.errors += 1
             return None
 
-    def _ensure_team_exists(self, team_name: str, team_api_id: Optional[str] = None) -> int:
+    def _ensure_team_exists(self, team_name: str, team_api_id: str | None = None) -> int:
         """Ensure team exists in database and return its ID."""
-        # Simple hash-based ID generation
-        if team_api_id:
-            try:
-                return int(team_api_id)
-            except (ValueError, TypeError):
-                pass
-        return abs(hash(team_name)) % 1000000
+        team_id = str(team_api_id) if team_api_id else team_name[:3].lower()
 
-    def _should_upsert(self, game_data: Dict) -> tuple[bool, str]:
+        if self.repo:
+            existing = self.repo.get_team(team_id)
+            if not existing:
+                abbr = team_name[:3].upper()
+                existing = self.repo.upsert_team(
+                    {"team_id": team_id, "name": team_name, "abbreviation": abbr}
+                )
+            return existing.id
+
+        # Fallback for dry-run mode: use deterministic hash
+        return generate_deterministic_id(team_name, max_value=1_000_000)
+
+    def _should_upsert(self, game_data: dict) -> tuple[bool, str]:
         """
         Determine if a game should be upserted.
 
         Returns:
             Tuple of (should_upsert, action) where action is "insert", "update", or "skip"
         """
-        if not game_data["is_completed"]:
+        if not is_game_finished(game_data["status"]):
             return False, "skip_not_finished"
 
         if self.dry_run or not self.repo:
@@ -305,7 +311,7 @@ class DailyCollector:
 
         return False, "skip_existing"
 
-    def collect_day(self, day_offset: str) -> Dict[str, int]:
+    def collect_day(self, day_offset: str) -> dict[str, int]:
         """
         Collect games for a specific day offset.
 
@@ -319,7 +325,17 @@ class DailyCollector:
 
         try:
             logger.info(f"Fetching games for {day_offset}...")
-            response = self.client.get_daily_games(day_offset, use_cache=False)
+            if self.rate_limiter:
+                wait_time = self.rate_limiter.wait()
+                if wait_time > 0:
+                    logger.info(f"Rate limiter waited {wait_time:.1f}s")
+
+            response = retry_with_backoff(
+                self.client.get_daily_games,
+                args=(day_offset,),
+                kwargs={"use_cache": False},
+                logger=logger,
+            )
 
             # Extract matches
             matches = response.get("scores", {}).get("tournament", {}).get("match", [])
@@ -355,7 +371,11 @@ class DailyCollector:
 
                 if not self.dry_run and self.repo:
                     try:
-                        self.repo.upsert_game(game_data)
+                        retry_with_backoff(
+                            self.repo.upsert_game,
+                            args=(game_data,),
+                            logger=logger,
+                        )
                     except Exception as e:
                         logger.error(f"Failed to upsert game {game_data['game_id']}: {e}")
                         self.stats.errors += 1

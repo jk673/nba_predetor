@@ -5,15 +5,13 @@ This module provides the definitive list of 30 NBA team abbreviations
 used throughout the codebase for roster ingestion and other team-related operations.
 """
 
-from typing import List, FrozenSet
-
 # Official NBA team abbreviations (30 teams)
 # Based on StatPal API team abbreviation format
-NBA_TEAM_ABBREVIATIONS: List[str] = [
+NBA_TEAM_ABBREVIATIONS: list[str] = [
     # Eastern Conference - Atlantic Division
     "bos",  # Boston Celtics
     "bkn",  # Brooklyn Nets (also "nj" in some APIs)
-    "ny",   # New York Knicks
+    "ny",  # New York Knicks
     "phi",  # Philadelphia 76ers
     "tor",  # Toronto Raptors
     # Eastern Conference - Central Division
@@ -33,9 +31,9 @@ NBA_TEAM_ABBREVIATIONS: List[str] = [
     "min",  # Minnesota Timberwolves
     "okc",  # Oklahoma City Thunder
     "por",  # Portland Trail Blazers
-    "utah", # Utah Jazz
+    "utah",  # Utah Jazz
     # Western Conference - Pacific Division
-    "gs",   # Golden State Warriors
+    "gs",  # Golden State Warriors
     "lac",  # Los Angeles Clippers
     "lal",  # Los Angeles Lakers
     "phx",  # Phoenix Suns
@@ -44,12 +42,12 @@ NBA_TEAM_ABBREVIATIONS: List[str] = [
     "dal",  # Dallas Mavericks
     "hou",  # Houston Rockets
     "mem",  # Memphis Grizzlies
-    "no",   # New Orleans Pelicans
-    "sa",   # San Antonio Spurs
+    "no",  # New Orleans Pelicans
+    "sa",  # San Antonio Spurs
 ]
 
 # Frozen set for O(1) lookups
-NBA_TEAM_ABBREVIATIONS_SET: FrozenSet[str] = frozenset(NBA_TEAM_ABBREVIATIONS)
+NBA_TEAM_ABBREVIATIONS_SET: frozenset[str] = frozenset(NBA_TEAM_ABBREVIATIONS)
 
 # Team full names mapping (for display/logging purposes)
 TEAM_FULL_NAMES = {
@@ -86,7 +84,7 @@ TEAM_FULL_NAMES = {
 }
 
 
-def get_team_abbreviations() -> List[str]:
+def get_team_abbreviations() -> list[str]:
     """
     Get the list of 30 NBA team abbreviations.
 

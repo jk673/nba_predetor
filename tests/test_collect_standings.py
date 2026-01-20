@@ -11,19 +11,20 @@ Acceptance Criteria Tests:
 """
 
 import json
-import pytest
 from datetime import date
 from unittest.mock import Mock, patch
 
+import pytest
+
 from scripts.collect_standings import (
-    StandingsCollector,
+    EXPECTED_TEAM_COUNT,
     CollectionStats,
+    StandingsCollector,
+    get_current_season,
     normalize_conference,
+    parse_games_behind,
     parse_record,
     parse_streak,
-    parse_games_behind,
-    get_current_season,
-    EXPECTED_TEAM_COUNT,
 )
 from src.db.repository import DatabaseRepository
 
@@ -70,27 +71,31 @@ def create_30_teams_response() -> dict:
 
     # 15 Eastern Conference teams
     for i in range(15):
-        teams.append(create_sample_team(
-            team_id=i + 1,
-            name=f"East Team {i + 1}",
-            conference="East",
-            division=east_divisions[i % 3],
-            wins=20 - i,
-            losses=10 + i,
-            rank_conference=i + 1,
-        ))
+        teams.append(
+            create_sample_team(
+                team_id=i + 1,
+                name=f"East Team {i + 1}",
+                conference="East",
+                division=east_divisions[i % 3],
+                wins=20 - i,
+                losses=10 + i,
+                rank_conference=i + 1,
+            )
+        )
 
     # 15 Western Conference teams
     for i in range(15):
-        teams.append(create_sample_team(
-            team_id=i + 16,
-            name=f"West Team {i + 1}",
-            conference="West",
-            division=west_divisions[i % 3],
-            wins=22 - i,
-            losses=8 + i,
-            rank_conference=i + 1,
-        ))
+        teams.append(
+            create_sample_team(
+                team_id=i + 16,
+                name=f"West Team {i + 1}",
+                conference="West",
+                division=west_divisions[i % 3],
+                wins=22 - i,
+                losses=8 + i,
+                rank_conference=i + 1,
+            )
+        )
 
     return {"standings": teams}
 
@@ -319,6 +324,7 @@ class TestT4StandingsTableDDL:
 
         # Check table exists
         from sqlalchemy import inspect
+
         inspector = inspect(repo.engine)
         tables = inspector.get_table_names()
 
@@ -329,17 +335,33 @@ class TestT4StandingsTableDDL:
         repo = DatabaseRepository("sqlite:///:memory:")
 
         from sqlalchemy import inspect
+
         inspector = inspect(repo.engine)
         columns = {col["name"] for col in inspector.get_columns("standings")}
 
         required_columns = {
-            "id", "team_id", "season", "snapshot_date",
-            "rank_overall", "rank_conference",
-            "conference", "division",
-            "wins", "losses", "win_pct", "games_behind",
-            "home_wins", "home_losses", "away_wins", "away_losses",
-            "last_10_wins", "last_10_losses", "streak_type", "streak_length",
-            "created_at", "updated_at",
+            "id",
+            "team_id",
+            "season",
+            "snapshot_date",
+            "rank_overall",
+            "rank_conference",
+            "conference",
+            "division",
+            "wins",
+            "losses",
+            "win_pct",
+            "games_behind",
+            "home_wins",
+            "home_losses",
+            "away_wins",
+            "away_losses",
+            "last_10_wins",
+            "last_10_losses",
+            "streak_type",
+            "streak_length",
+            "created_at",
+            "updated_at",
         }
 
         for col in required_columns:
@@ -350,23 +372,31 @@ class TestT4StandingsTableDDL:
         repo = DatabaseRepository("sqlite:///:memory:")
 
         from sqlalchemy import inspect
+
         inspector = inspect(repo.engine)
         indexes = inspector.get_indexes("standings")
 
         # Find the unique index
         unique_index = None
         for idx in indexes:
-            if idx.get("unique") and set(idx["column_names"]) == {"team_id", "season", "snapshot_date"}:
+            if idx.get("unique") and set(idx["column_names"]) == {
+                "team_id",
+                "season",
+                "snapshot_date",
+            }:
                 unique_index = idx
                 break
 
-        assert unique_index is not None, "Unique constraint on (team_id, season, snapshot_date) not found"
+        assert (
+            unique_index is not None
+        ), "Unique constraint on (team_id, season, snapshot_date) not found"
 
     def test_foreign_key_constraint(self):
         """Test that team_id has foreign key to teams table."""
         repo = DatabaseRepository("sqlite:///:memory:")
 
         from sqlalchemy import inspect
+
         inspector = inspect(repo.engine)
         fks = inspector.get_foreign_keys("standings")
 
@@ -391,8 +421,7 @@ class TestT5SafeParsingAndValidation:
         # Response with only 5 teams
         mock_response = {
             "standings": [
-                create_sample_team(i, f"Team {i}", "East", "Atlantic")
-                for i in range(1, 6)
+                create_sample_team(i, f"Team {i}", "East", "Atlantic") for i in range(1, 6)
             ]
         }
 
@@ -417,18 +446,20 @@ class TestT5SafeParsingAndValidation:
         collector = StandingsCollector(dry_run=True)
 
         mock_response = {
-            "standings": [{
-                "team_id": 1,
-                "name": "Test Team",
-                "conference": "East",
-                "division": "Atlantic",
-                "wins": None,  # Null field
-                "losses": None,
-                "home": None,
-                "away": None,
-                "last_10": None,
-                "streak": None,
-            }]
+            "standings": [
+                {
+                    "team_id": 1,
+                    "name": "Test Team",
+                    "conference": "East",
+                    "division": "Atlantic",
+                    "wins": None,  # Null field
+                    "losses": None,
+                    "home": None,
+                    "away": None,
+                    "last_10": None,
+                    "streak": None,
+                }
+            ]
         }
 
         with patch.object(collector.client, "get_standings", return_value=mock_response):
@@ -442,14 +473,16 @@ class TestT5SafeParsingAndValidation:
         collector = StandingsCollector(dry_run=True)
 
         mock_response = {
-            "standings": [{
-                "team_id": 1,
-                "name": "Test Team",
-                "conference": "North",  # Invalid
-                "division": "Atlantic",
-                "wins": 10,
-                "losses": 5,
-            }]
+            "standings": [
+                {
+                    "team_id": 1,
+                    "name": "Test Team",
+                    "conference": "North",  # Invalid
+                    "division": "Atlantic",
+                    "wins": 10,
+                    "losses": 5,
+                }
+            ]
         }
 
         with patch.object(collector.client, "get_standings", return_value=mock_response):
@@ -534,7 +567,9 @@ class TestT6UpsertNoDuplicates:
         modified_response = create_30_teams_response()
         modified_response["standings"][0]["wins"] = 99
 
-        with patch.object(collector_with_db.client, "get_standings", return_value=modified_response):
+        with patch.object(
+            collector_with_db.client, "get_standings", return_value=modified_response
+        ):
             collector_with_db.stats = CollectionStats()
             stats = collector_with_db.collect()
 
@@ -577,7 +612,9 @@ class TestT6UpsertNoDuplicates:
         modified_response["standings"][0]["home"] = "15-3"
         modified_response["standings"][0]["away"] = "10-7"
 
-        with patch.object(collector_with_db.client, "get_standings", return_value=modified_response):
+        with patch.object(
+            collector_with_db.client, "get_standings", return_value=modified_response
+        ):
             collector_with_db.stats = CollectionStats()
             collector_with_db.collect()
 

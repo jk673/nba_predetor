@@ -30,16 +30,17 @@ import logging
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, date
-from typing import Dict, List, Optional, Any
+from datetime import date, datetime
+from typing import Any
 
 import requests
 from dotenv import load_dotenv
 
-from src.statpal.client import StatPalClient
 from src.db.repository import DatabaseRepository
-from src.teams import get_team_abbreviations, get_team_name, TEAM_FULL_NAMES
+from src.statpal.client import StatPalClient
+from src.teams import TEAM_FULL_NAMES, get_team_abbreviations, get_team_name
 from src.utils.rate_limiter import RateLimiter
+from src.utils.retry import retry_with_backoff
 
 load_dotenv()
 
@@ -72,8 +73,8 @@ class IngestionStats:
     total_players_updated: int = 0
     total_history_changed: int = 0
     total_errors: int = 0
-    team_stats: Dict[str, TeamIngestionStats] = field(default_factory=dict)
-    error_details: List[str] = field(default_factory=list)
+    team_stats: dict[str, TeamIngestionStats] = field(default_factory=dict)
+    error_details: list[str] = field(default_factory=list)
 
     def add_team_stats(self, stats: TeamIngestionStats) -> None:
         """Add stats for a team."""
@@ -85,7 +86,7 @@ class IngestionStats:
         self.total_history_changed += stats.history_changed
         self.total_errors += stats.errors
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
         return {
             "total_teams": self.total_teams,
@@ -127,7 +128,7 @@ def get_current_season() -> int:
         return today.year - 1
 
 
-def parse_player_data(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def parse_player_data(raw: dict[str, Any]) -> dict[str, Any] | None:
     """
     Parse raw API response into player data dict.
 
@@ -191,7 +192,7 @@ def parse_player_data(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
-def generate_mock_roster(team_abbr: str) -> Dict[str, Any]:
+def generate_mock_roster(team_abbr: str) -> dict[str, Any]:
     """
     Generate mock roster data for testing.
 
@@ -209,13 +210,15 @@ def generate_mock_roster(team_abbr: str) -> Dict[str, Any]:
     players = []
 
     for i in range(15):
-        players.append({
-            "id": base_id + i + 1,
-            "full_name": f"Player {base_id + i + 1}",
-            "position": positions[i % 5],
-            "age": 22 + (i % 10),
-            "salary": 1000000 + (i * 500000) if i < 10 else None,  # Some have null salary
-        })
+        players.append(
+            {
+                "id": base_id + i + 1,
+                "full_name": f"Player {base_id + i + 1}",
+                "position": positions[i % 5],
+                "age": 22 + (i % 10),
+                "salary": 1000000 + (i * 500000) if i < 10 else None,  # Some have null salary
+            }
+        )
 
     return {"players": players}
 
@@ -229,7 +232,8 @@ class PlayerRosterIngester:
         dry_run: bool = False,
         interval_seconds: float = 360.0,
         use_mock: bool = False,
-        notify_webhook: Optional[str] = None,
+        notify_webhook: str | None = None,
+        rate_limiter: RateLimiter | None = None,
     ):
         """
         Initialize player roster ingester.
@@ -248,13 +252,14 @@ class PlayerRosterIngester:
 
         self.client = StatPalClient()
         self.repo = DatabaseRepository() if not dry_run else None
-        self.rate_limiter = RateLimiter(interval_seconds=interval_seconds)
+        self.rate_limiter = rate_limiter or RateLimiter(interval_seconds=interval_seconds)
+        self.interval_seconds = self.rate_limiter.interval_seconds
         self.notify_webhook = notify_webhook or os.getenv("SLACK_WEBHOOK_URL")
 
         self.stats = IngestionStats()
         self._notification_sent = False
 
-    def _fetch_roster(self, team_abbr: str) -> List[Dict[str, Any]]:
+    def _fetch_roster(self, team_abbr: str) -> list[dict[str, Any]]:
         """
         Fetch roster for a team.
 
@@ -267,7 +272,12 @@ class PlayerRosterIngester:
         if self.use_mock:
             response = generate_mock_roster(team_abbr)
         else:
-            response = self.client.get_roster_by_abbr(team_abbr, use_cache=False)
+            response = retry_with_backoff(
+                self.client.get_roster_by_abbr,
+                args=(team_abbr,),
+                kwargs={"use_cache": False},
+                logger=logger,
+            )
 
         # Extract players from various response formats
         players = response.get("players") or response.get("roster") or []
@@ -303,10 +313,14 @@ class PlayerRosterIngester:
 
                 if not self.dry_run and self.repo:
                     try:
-                        _, action = self.repo.upsert_player_roster(
-                            player_data=player_data,
-                            team_abbr=team_abbr,
-                            season=self.season,
+                        _, action = retry_with_backoff(
+                            self.repo.upsert_player_roster,
+                            kwargs={
+                                "player_data": player_data,
+                                "team_abbr": team_abbr,
+                                "season": self.season,
+                            },
+                            logger=logger,
                         )
 
                         if action == "inserted":
@@ -363,18 +377,20 @@ class PlayerRosterIngester:
         logger.info(f"Estimated total time: {estimated_time / 60:.1f} minutes")
 
         for i, team_abbr in enumerate(teams):
-            # Rate limit (waits before call, except first)
-            if i > 0:
-                wait_time = self.rate_limiter.wait()
-                if wait_time > 0:
-                    logger.debug(f"Rate limiter waited {wait_time:.1f}s")
+            # Rate limit (wait before call)
+            wait_time = self.rate_limiter.wait()
+            if wait_time > 0:
+                logger.info(f"Rate limiter waited {wait_time:.1f}s")
 
             team_stats = self._ingest_team(team_abbr)
             self.stats.add_team_stats(team_stats)
 
             # Progress update every 5 teams
             if (i + 1) % 5 == 0:
-                logger.info(f"Progress: {i + 1}/{len(teams)} teams processed")
+                progress_pct = (i + 1) / len(teams) * 100
+                logger.info(
+                    f"Progress: {i + 1}/{len(teams)} teams processed " f"({progress_pct:.0f}%)"
+                )
 
         self.stats.log_summary()
         return self.stats
@@ -391,8 +407,8 @@ class PlayerRosterIngester:
         try:
             payload = {
                 "text": f":warning: *Player Roster Ingestion Failed*\n"
-                       f"```\n{error_message}\n```\n"
-                       f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
+                f"```\n{error_message}\n```\n"
+                f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
             }
 
             response = requests.post(
@@ -413,9 +429,7 @@ class PlayerRosterIngester:
 
 def main():
     """Main entry point for player roster ingestion CLI."""
-    parser = argparse.ArgumentParser(
-        description="Ingest NBA player rosters from StatPal API"
-    )
+    parser = argparse.ArgumentParser(description="Ingest NBA player rosters from StatPal API")
     parser.add_argument(
         "--season",
         type=int,

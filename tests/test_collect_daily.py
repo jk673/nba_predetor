@@ -23,9 +23,11 @@ import pytest
 from datetime import datetime
 from unittest.mock import Mock, patch, MagicMock
 from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
 
 from scripts.collect_daily import (
-    DailyCollector,
     CollectionStats,
     is_game_finished,
     run_post_collection_validation,
@@ -441,10 +443,10 @@ class TestT6CronSchedule:
 
     def test_cron_time_correct_for_kst(self):
         """Verify 0:00 UTC = 9:00 KST."""
-        from datetime import datetime, timezone, timedelta
+        from datetime import datetime, timedelta, timezone
 
         # UTC midnight
-        utc_time = datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc)
+        utc_time = datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
 
         # Convert to KST (UTC+9)
         kst = timezone(timedelta(hours=9))

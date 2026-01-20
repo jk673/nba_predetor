@@ -30,14 +30,16 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, date
-from typing import Dict, List, Optional, Any, Tuple
+from datetime import date, datetime
+from typing import Any
 
 import requests
 from dotenv import load_dotenv
 
-from src.statpal.client import StatPalClient
 from src.db.repository import DatabaseRepository
+from src.statpal.client import StatPalClient
+from src.utils.rate_limiter import RateLimiter
+from src.utils.retry import retry_with_backoff
 
 load_dotenv()
 
@@ -79,9 +81,9 @@ class CollectionStats:
     teams_skipped: int = 0
     validation_errors: int = 0
     errors: int = 0
-    error_details: List[str] = field(default_factory=list)
+    error_details: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert stats to dictionary for logging."""
         return {
             "teams_fetched": self.teams_fetched,
@@ -115,7 +117,7 @@ class CollectionStats:
         logger.info(f"STATS_JSON: {json.dumps(self.to_dict())}")
 
 
-def normalize_conference(raw_conference: Optional[str]) -> Optional[str]:
+def normalize_conference(raw_conference: str | None) -> str | None:
     """Normalize conference name to 'East' or 'West'."""
     if not raw_conference:
         return None
@@ -135,7 +137,7 @@ def normalize_conference(raw_conference: Optional[str]) -> Optional[str]:
     return None
 
 
-def parse_record(record_str: Optional[str]) -> Tuple[int, int]:
+def parse_record(record_str: str | None) -> tuple[int, int]:
     """
     Parse a record string like '15-10' into wins and losses.
 
@@ -158,7 +160,7 @@ def parse_record(record_str: Optional[str]) -> Tuple[int, int]:
     return 0, 0
 
 
-def parse_streak(streak_str: Optional[str]) -> Tuple[Optional[str], int]:
+def parse_streak(streak_str: str | None) -> tuple[str | None, int]:
     """
     Parse streak string like 'W5' or 'L3' into type and length.
 
@@ -191,7 +193,7 @@ def parse_streak(streak_str: Optional[str]) -> Tuple[Optional[str], int]:
     return None, 0
 
 
-def parse_games_behind(gb_str: Optional[str]) -> Optional[float]:
+def parse_games_behind(gb_str: str | None) -> float | None:
     """Parse games behind value."""
     if not gb_str:
         return None
@@ -218,7 +220,7 @@ def get_current_season() -> int:
         return today.year - 1
 
 
-def generate_mock_standings() -> Dict[str, Any]:
+def generate_mock_standings() -> dict[str, Any]:
     """Generate mock standings data for testing without API access."""
     teams_data = [
         # Eastern Conference
@@ -259,21 +261,23 @@ def generate_mock_standings() -> Dict[str, Any]:
     for i, (name, abbr, conf, div) in enumerate(teams_data):
         wins = max(1, 30 - i)
         losses = max(1, 10 + i)
-        standings.append({
-            "team_id": i + 1,
-            "name": name,
-            "abbreviation": abbr,
-            "conference": conf,
-            "division": div,
-            "wins": wins,
-            "losses": losses,
-            "home": f"{wins // 2 + 2}-{losses // 2}",
-            "away": f"{wins // 2 - 2}-{losses // 2}",
-            "last_10": f"{min(7, 10 - i // 3)}-{max(3, i // 3)}",
-            "streak": "W3" if i % 3 == 0 else "L2",
-            "gb": "-" if i == 0 else str(i * 0.5),
-            "rank_conference": (i % 15) + 1,
-        })
+        standings.append(
+            {
+                "team_id": i + 1,
+                "name": name,
+                "abbreviation": abbr,
+                "conference": conf,
+                "division": div,
+                "wins": wins,
+                "losses": losses,
+                "home": f"{wins // 2 + 2}-{losses // 2}",
+                "away": f"{wins // 2 - 2}-{losses // 2}",
+                "last_10": f"{min(7, 10 - i // 3)}-{max(3, i // 3)}",
+                "streak": "W3" if i % 3 == 0 else "L2",
+                "gb": "-" if i == 0 else str(i * 0.5),
+                "rank_conference": (i % 15) + 1,
+            }
+        )
 
     return {"standings": standings}
 
@@ -284,8 +288,9 @@ class StandingsCollector:
     def __init__(
         self,
         dry_run: bool = False,
-        notify_webhook: Optional[str] = None,
+        notify_webhook: str | None = None,
         use_mock: bool = False,
+        rate_limiter: RateLimiter | None = None,
     ):
         """
         Initialize the standings collector.
@@ -300,15 +305,16 @@ class StandingsCollector:
         self.dry_run = dry_run
         self.use_mock = use_mock
         self.notify_webhook = notify_webhook or os.getenv("SLACK_WEBHOOK_URL")
+        self.rate_limiter = rate_limiter
 
         self.stats = CollectionStats()
         self._notification_sent = False  # Prevent duplicate notifications
 
         # Snapshot date is always today's date
-        self.snapshot_date = datetime.combine(date.today(), datetime.min.time())
+        self.snapshot_date = date.today()
         self.season = get_current_season()
 
-    def _validate_team_data(self, team_data: Dict) -> List[str]:
+    def _validate_team_data(self, team_data: dict) -> list[str]:
         """
         Validate team standing data.
 
@@ -317,22 +323,10 @@ class StandingsCollector:
         errors = []
 
         # Required fields
-        required_fields = ["team_id", "conference", "division", "wins", "losses"]
+        required_fields = ["team_id", "season", "date", "wins", "losses"]
         for field_name in required_fields:
             if field_name not in team_data or team_data[field_name] is None:
                 errors.append(f"Missing required field: {field_name}")
-
-        # Conference validation
-        if team_data.get("conference") and team_data["conference"] not in ("East", "West"):
-            errors.append(f"Invalid conference: {team_data.get('conference')}")
-
-        # Division validation
-        conference = team_data.get("conference")
-        division = team_data.get("division")
-        if conference and division:
-            valid_divs = VALID_DIVISIONS.get(conference, set())
-            if division not in valid_divs:
-                errors.append(f"Invalid division '{division}' for conference '{conference}'")
 
         # Numeric validations
         wins = team_data.get("wins", 0)
@@ -340,17 +334,16 @@ class StandingsCollector:
         if wins < 0 or losses < 0:
             errors.append(f"Invalid record: {wins}-{losses}")
 
-        # Home/away records should not exceed total
-        home_total = team_data.get("home_wins", 0) + team_data.get("home_losses", 0)
-        away_total = team_data.get("away_wins", 0) + team_data.get("away_losses", 0)
-        total = wins + losses
-
-        if home_total + away_total > total + 2:  # Allow small tolerance
-            errors.append(f"Home/away records ({home_total}+{away_total}) exceed total ({total})")
+        # Conference validation (must be East or West if provided)
+        conference = team_data.get("conference")
+        if conference is None:
+            errors.append("Missing or invalid conference")
+        elif conference not in ("East", "West"):
+            errors.append(f"Invalid conference: {conference}")
 
         return errors
 
-    def _parse_team_standing(self, team: Dict, rank: int) -> Optional[Dict]:
+    def _parse_team_standing(self, team: dict, rank: int) -> dict | None:
         """
         Parse a team standing from API response into database format.
 
@@ -363,19 +356,11 @@ class StandingsCollector:
         """
         try:
             # Extract team identification
-            team_id = team.get("team_id") or team.get("id")
-            if team_id:
-                try:
-                    team_id = int(team_id)
-                except (ValueError, TypeError):
-                    team_id = abs(hash(team.get("name", ""))) % 1000000
-
+            team_api_id = team.get("team_id") or team.get("id")
             team_name = team.get("name", "")
-            if not team_id and team_name:
-                team_id = abs(hash(team_name)) % 1000000
 
-            if not team_id:
-                logger.warning(f"Could not determine team_id for team: {team}")
+            if not team_api_id and not team_name:
+                logger.warning(f"Could not determine team identity: {team}")
                 return None
 
             # Parse conference
@@ -386,7 +371,7 @@ class StandingsCollector:
                 return None
 
             # Parse division
-            division = team.get("division") or team.get("div", "Unknown")
+            division = team.get("division") or team.get("div")
 
             # Parse overall record
             wins = team.get("wins", team.get("w", 0))
@@ -405,47 +390,59 @@ class StandingsCollector:
             home_record = team.get("home", team.get("home_record", ""))
             away_record = team.get("away", team.get("road", team.get("away_record", "")))
 
+            # Parse home/away records into wins/losses
             home_wins, home_losses = parse_record(home_record)
             away_wins, away_losses = parse_record(away_record)
 
-            # Parse last 10 games
-            last_10 = team.get("last_10", team.get("l10", team.get("last10", "")))
-            last_10_wins, last_10_losses = parse_record(last_10)
+            # Parse conference/division records (string)
+            conference_record = team.get("conference_record", team.get("conf_record", ""))
+            division_record = team.get("division_record", team.get("div_record", ""))
 
-            # Parse streak
+            # Parse streak into type and length
             streak_str = team.get("streak", team.get("strk", ""))
             streak_type, streak_length = parse_streak(streak_str)
+
+            # Parse last_10 record
+            last_10_str = team.get("last_10", team.get("l10", ""))
+            last_10_wins, last_10_losses = parse_record(last_10_str)
 
             # Parse games behind
             gb = parse_games_behind(team.get("gb", team.get("games_behind")))
 
-            # Parse ranks
-            rank_conf = team.get("rank_conference", team.get("conf_rank"))
-            try:
-                rank_conf = int(rank_conf) if rank_conf is not None else rank
-            except (ValueError, TypeError):
-                rank_conf = rank
+            # Get rank_conference from API data
+            rank_conference = team.get("rank_conference", team.get("conf_rank"))
+            if rank_conference is not None:
+                try:
+                    rank_conference = int(rank_conference)
+                except (ValueError, TypeError):
+                    rank_conference = None
 
             return {
-                "team_id": team_id,
+                "team_id": int(team_api_id) if team_api_id else None,
                 "season": self.season,
+                "date": self.snapshot_date,
                 "snapshot_date": self.snapshot_date,
                 "rank_overall": rank,
-                "rank_conference": rank_conf,
+                "rank_conference": rank_conference,
                 "conference": conference,
                 "division": division,
                 "wins": wins,
                 "losses": losses,
                 "win_pct": round(win_pct, 3),
                 "games_behind": gb,
+                "home_record": home_record or None,
+                "away_record": away_record or None,
                 "home_wins": home_wins,
                 "home_losses": home_losses,
                 "away_wins": away_wins,
                 "away_losses": away_losses,
-                "last_10_wins": last_10_wins,
-                "last_10_losses": last_10_losses,
+                "conference_record": conference_record or None,
+                "division_record": division_record or None,
+                "streak": streak_str or None,
                 "streak_type": streak_type,
                 "streak_length": streak_length,
+                "last_10_wins": last_10_wins,
+                "last_10_losses": last_10_losses,
             }
 
         except Exception as e:
@@ -454,7 +451,7 @@ class StandingsCollector:
             self.stats.error_details.append(f"Parse error: {str(e)[:100]}")
             return None
 
-    def _extract_teams_from_response(self, response: Dict) -> List[Dict]:
+    def _extract_teams_from_response(self, response: dict) -> list[dict]:
         """
         Extract team standings from various API response formats.
 
@@ -496,7 +493,7 @@ class StandingsCollector:
 
         return teams
 
-    def _should_upsert(self, standing_data: Dict) -> Tuple[bool, str]:
+    def _should_upsert(self, standing_data: dict) -> tuple[bool, str]:
         """
         Determine if a standing should be upserted.
 
@@ -509,7 +506,7 @@ class StandingsCollector:
         existing = self.repo.get_team_standing(
             team_id=standing_data["team_id"],
             season=standing_data["season"],
-            snapshot_date=standing_data["snapshot_date"],
+            snapshot_date=standing_data["date"],
         )
 
         if existing is None:
@@ -517,13 +514,31 @@ class StandingsCollector:
 
         # Check if data has changed
         fields_to_check = [
-            "wins", "losses", "rank_overall", "rank_conference",
-            "home_wins", "home_losses", "away_wins", "away_losses",
-            "last_10_wins", "last_10_losses", "streak_type", "streak_length",
+            "wins",
+            "losses",
+            "win_pct",
+            "games_behind",
+            "home_record",
+            "away_record",
+            "home_wins",
+            "home_losses",
+            "away_wins",
+            "away_losses",
+            "conference_record",
+            "division_record",
+            "streak",
+            "streak_type",
+            "streak_length",
+            "last_10_wins",
+            "last_10_losses",
+            "rank_overall",
+            "rank_conference",
+            "conference",
+            "division",
         ]
 
         for field_name in fields_to_check:
-            if getattr(existing, field_name) != standing_data.get(field_name):
+            if getattr(existing, field_name, None) != standing_data.get(field_name):
                 return True, "update"
 
         return False, "skip"
@@ -536,7 +551,7 @@ class StandingsCollector:
             CollectionStats with summary of the run
         """
         logger.info(f"Starting standings collection for season {self.season}")
-        logger.info(f"Snapshot date: {self.snapshot_date.date()}")
+        logger.info(f"Snapshot date: {self.snapshot_date}")
 
         if self.dry_run:
             logger.info("[DRY-RUN MODE] No database changes will be made")
@@ -551,7 +566,16 @@ class StandingsCollector:
                 response = generate_mock_standings()
             else:
                 logger.info("Fetching standings from StatPal API...")
-                response = self.client.get_standings(use_cache=False)
+                if self.rate_limiter:
+                    wait_time = self.rate_limiter.wait()
+                    if wait_time > 0:
+                        logger.info(f"Rate limiter waited {wait_time:.1f}s")
+
+                response = retry_with_backoff(
+                    self.client.get_standings,
+                    kwargs={"use_cache": False},
+                    logger=logger,
+                )
 
             # Extract teams from response
             teams = self._extract_teams_from_response(response)
@@ -581,7 +605,9 @@ class StandingsCollector:
                 validation_errors = self._validate_team_data(standing_data)
                 if validation_errors:
                     for error in validation_errors:
-                        logger.warning(f"Validation error for team {standing_data.get('team_id')}: {error}")
+                        logger.warning(
+                            f"Validation error for team {standing_data.get('team_id')}: {error}"
+                        )
                         self.stats.error_details.append(error)
                     self.stats.validation_errors += 1
                     continue
@@ -596,9 +622,15 @@ class StandingsCollector:
                 # Perform upsert (T6)
                 if not self.dry_run and self.repo:
                     try:
-                        self.repo.upsert_standing(standing_data)
+                        retry_with_backoff(
+                            self.repo.upsert_standing,
+                            args=(standing_data,),
+                            logger=logger,
+                        )
                     except Exception as e:
-                        logger.error(f"Failed to upsert standing for team {standing_data['team_id']}: {e}")
+                        logger.error(
+                            f"Failed to upsert standing for team {standing_data['team_id']}: {e}"
+                        )
                         self.stats.errors += 1
                         self.stats.error_details.append(f"Upsert error: {str(e)[:100]}")
                         continue
@@ -641,8 +673,8 @@ class StandingsCollector:
         try:
             payload = {
                 "text": f":warning: *NBA Standings Collection Failed*\n"
-                       f"```\n{error_message}\n```\n"
-                       f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
+                f"```\n{error_message}\n```\n"
+                f"Stats: {json.dumps(self.stats.to_dict(), indent=2)}",
             }
 
             response = requests.post(
@@ -663,9 +695,7 @@ class StandingsCollector:
 
 def main():
     """Main entry point for standings collection script."""
-    parser = argparse.ArgumentParser(
-        description="Collect NBA team standings from StatPal API"
-    )
+    parser = argparse.ArgumentParser(description="Collect NBA team standings from StatPal API")
     parser.add_argument(
         "--dry-run",
         action="store_true",

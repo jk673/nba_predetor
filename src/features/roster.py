@@ -3,7 +3,6 @@ Roster power/strength feature extraction.
 """
 
 import logging
-from typing import Optional
 
 from ..statpal.client import StatPalClient
 
@@ -17,7 +16,7 @@ class RosterPowerExtractor:
     Calculates relative roster power between teams based on player stats.
     """
 
-    def __init__(self, api_client: Optional[StatPalClient] = None):
+    def __init__(self, api_client: StatPalClient | None = None):
         """
         Initialize roster power extractor.
 

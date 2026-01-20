@@ -4,9 +4,9 @@ Rate limiter utility for API calls.
 Enforces minimum interval between calls to respect API rate limits.
 """
 
-import time
 import logging
-from typing import Callable, Optional
+import time
+from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ class RateLimiter:
     def __init__(
         self,
         interval_seconds: float = 360.0,
-        sleep_func: Optional[Callable[[float], None]] = None,
+        sleep_func: Callable[[float], None] | None = None,
     ):
         """
         Initialize rate limiter.
@@ -40,7 +40,7 @@ class RateLimiter:
         """
         self.interval_seconds = interval_seconds
         self.sleep_func = sleep_func or time.sleep
-        self._last_call_time: Optional[float] = None
+        self._last_call_time: float | None = None
         self._call_count: int = 0
 
     def wait(self) -> float:

@@ -13,10 +13,10 @@ import argparse
 import logging
 import sys
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
 
-from src.statpal.client import StatPalClient
 from src.db.repository import DatabaseRepository
+from src.statpal.client import StatPalClient
+from src.utils.hashing import generate_deterministic_id, generate_game_id
 
 logging.basicConfig(
     level=logging.INFO,
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 # Team abbreviation to full name mapping for StatPal API
-TEAM_ABBR_MAP: Dict[str, str] = {
+TEAM_ABBR_MAP: dict[str, str] = {
     "atl": "Atlanta Hawks",
     "bos": "Boston Celtics",
     "bkn": "Brooklyn Nets",
@@ -67,7 +67,7 @@ TEAM_ABBR_MAP: Dict[str, str] = {
 }
 
 # Reverse mapping: team name -> abbreviation
-TEAM_NAME_TO_ABBR: Dict[str, str] = {
+TEAM_NAME_TO_ABBR: dict[str, str] = {
     "Atlanta Hawks": "atl",
     "Boston Celtics": "bos",
     "Brooklyn Nets": "bkn",
@@ -103,7 +103,7 @@ TEAM_NAME_TO_ABBR: Dict[str, str] = {
 
 
 # Status normalization mapping
-STATUS_NORMALIZATION: Dict[str, str] = {
+STATUS_NORMALIZATION: dict[str, str] = {
     # Completed statuses
     "Finished": "Finished",
     "FT": "Finished",
@@ -176,7 +176,7 @@ def is_game_completed(status: str) -> bool:
     return status in ("Finished", "After Over Time")
 
 
-def parse_score(score_value: Optional[str]) -> Optional[int]:
+def parse_score(score_value: str | None) -> int | None:
     """
     Parse score from API response.
 
@@ -238,10 +238,10 @@ class SeasonBackfiller:
             "scheduled_games": 0,
         }
 
-        # Team ID cache: team_name -> team_id
-        self._team_cache: Dict[str, int] = {}
+        # Team ID cache: team_name -> internal team pk
+        self._team_cache: dict[str, int] = {}
 
-    def _ensure_team_exists(self, team_name: str, team_api_id: Optional[str] = None) -> int:
+    def _ensure_team_exists(self, team_name: str, team_api_id: str | None = None) -> int:
         """
         Ensure team exists in database and return its ID.
 
@@ -256,17 +256,12 @@ class SeasonBackfiller:
         if team_name in self._team_cache:
             return self._team_cache[team_name]
 
-        # Determine team_id from API ID or generate from abbreviation
+        # Use API team_id if available, else derive from abbreviation
         if team_api_id:
-            try:
-                team_id = int(team_api_id)
-            except (ValueError, TypeError):
-                # Generate ID from abbreviation hash
-                abbr = TEAM_NAME_TO_ABBR.get(team_name, team_name[:3].lower())
-                team_id = hash(abbr) % 1000000
+            team_id = str(team_api_id)
         else:
             abbr = TEAM_NAME_TO_ABBR.get(team_name, team_name[:3].lower())
-            team_id = hash(abbr) % 1000000
+            team_id = abbr.lower()
 
         if self.repo:
             # Check if team exists
@@ -274,19 +269,24 @@ class SeasonBackfiller:
             if not existing:
                 # Create team record
                 abbr = TEAM_NAME_TO_ABBR.get(team_name, team_name[:3].lower())
-                self.repo.upsert_team(
+                existing = self.repo.upsert_team(
                     {
                         "team_id": team_id,
                         "name": team_name,
                         "abbreviation": abbr.upper(),
                     }
                 )
-                logger.info(f"Created team: {team_name} (ID: {team_id})")
+                logger.info(f"Created team: {team_name} (API ID: {team_id})")
 
-        self._team_cache[team_name] = team_id
-        return team_id
+            self._team_cache[team_name] = existing.id
+            return existing.id
 
-    def _parse_match(self, match: Dict) -> Optional[Dict]:
+        # Fallback for dry-run mode: use deterministic hash
+        fallback_id = generate_deterministic_id(team_name, max_value=1_000_000)
+        self._team_cache[team_name] = fallback_id
+        return fallback_id
+
+    def _parse_match(self, match: dict) -> dict | None:
         """
         Parse a match from API response into game record format.
 
@@ -337,18 +337,15 @@ class SeasonBackfiller:
             # Parse and normalize status
             raw_status = match.get("status", "")
             status = normalize_status(raw_status)
-            is_completed = is_game_completed(status)
 
-            # Generate game_id from match_id or create unique ID
+            # Generate deterministic game_id from match_id or create from date+teams
             match_id = match.get("match_id") or match.get("id")
-            if match_id:
-                try:
-                    game_id = int(match_id)
-                except (ValueError, TypeError):
-                    # Generate from hash
-                    game_id = abs(hash(f"{date_str}_{home_name}_{away_name}")) % 10000000
-            else:
-                game_id = abs(hash(f"{date_str}_{home_name}_{away_name}")) % 10000000
+            game_id = generate_game_id(
+                date_str=date_str,
+                home_team=home_name,
+                away_team=away_name,
+                match_id=match_id,
+            )
 
             # Determine season
             season = get_season_from_date(game_date)
@@ -357,12 +354,13 @@ class SeasonBackfiller:
                 "game_id": game_id,
                 "home_team_id": home_team_id,
                 "away_team_id": away_team_id,
-                "game_date": game_date,
+                "game_date": game_date.date(),
                 "season": season,
                 "home_team_score": home_score,
                 "away_team_score": away_score,
                 "status": status,
-                "is_completed": is_completed,
+                "is_completed": is_game_completed(status),
+                "venue": match.get("venue") or match.get("stadium"),
             }
 
         except Exception as e:
@@ -370,7 +368,7 @@ class SeasonBackfiller:
             self.stats["errors"] += 1
             return None
 
-    def fetch_and_store(self, target_season: Optional[int] = None) -> Tuple[int, int]:
+    def fetch_and_store(self, target_season: int | None = None) -> tuple[int, int]:
         """
         Fetch season schedule and store in database.
 
@@ -391,9 +389,7 @@ class SeasonBackfiller:
 
         # Extract matches from response
         # Response structure: scores.tournament.match[]
-        matches = (
-            response.get("scores", {}).get("tournament", {}).get("match", [])
-        )
+        matches = response.get("scores", {}).get("tournament", {}).get("match", [])
 
         if not matches:
             # Try alternative structure
@@ -421,7 +417,7 @@ class SeasonBackfiller:
                 continue
 
             # Update statistics
-            if game_data["is_completed"]:
+            if is_game_completed(game_data["status"]):
                 self.stats["finished_games"] += 1
             else:
                 self.stats["scheduled_games"] += 1
@@ -429,7 +425,7 @@ class SeasonBackfiller:
             if self.dry_run:
                 logger.debug(
                     f"[DRY-RUN] Would upsert game: {game_data['game_id']} "
-                    f"({game_data['game_date'].date()})"
+                    f"({game_data['game_date']})"
                 )
                 self.stats["new_games"] += 1
                 continue
