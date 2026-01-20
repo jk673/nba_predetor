@@ -1,0 +1,61 @@
+# NBA Data Validation Configuration
+# This file configures the daily data validation and alerting system.
+
+# Report settings
+report_dir: "reports/validation"
+always_send_summary: false  # Send notifications even when no alerts
+
+# Alert thresholds and notification settings
+alerts:
+  # Thresholds for triggering alerts
+  duplicate_threshold: 0           # Max allowed duplicates (0 = no duplicates)
+  game_count_diff_threshold: 2     # Max difference between expected/actual games
+  stale_data_hours: 24             # Hours before data is considered stale
+
+  # Email notification settings
+  enable_email: false              # Set to true to enable email alerts
+  email_recipients: []             # List of email addresses
+  smtp_host: ""                    # SMTP server hostname
+  smtp_port: 587                   # SMTP server port
+  smtp_user: ""                    # SMTP username
+  smtp_password: ""                # SMTP password (use env var ALERT_SMTP_PASSWORD)
+  from_email: ""                   # Sender email address
+
+  # Slack notification settings
+  enable_slack: false              # Set to true to enable Slack alerts
+  slack_webhook_url: ""            # Slack webhook URL (use env var ALERT_SLACK_WEBHOOK_URL)
+
+# Validation check configurations
+checks:
+  # Duplicate game check
+  duplicate_games:
+    enabled: true
+    description: "Check for duplicate game_id entries"
+
+  # Game count comparison
+  game_count:
+    enabled: true
+    description: "Compare expected vs actual game counts"
+    # Note: expected_games must be provided at runtime or fetched from schedule
+
+  # Data freshness check
+  freshness:
+    enabled: true
+    description: "Check if data has been updated recently"
+    max_age_hours: 24
+
+  # Orphaned records check
+  orphaned_records:
+    enabled: true
+    description: "Check for games with invalid team references"
+
+# Schedule settings (for cron/scheduler integration)
+schedule:
+  # Run validation at 10:00 AM KST (1:00 AM UTC) daily
+  cron: "0 1 * * *"
+  timezone: "UTC"
+
+# Logging settings
+logging:
+  level: "INFO"
+  format: "%(asctime)s - %(levelname)s - %(name)s - %(message)s"

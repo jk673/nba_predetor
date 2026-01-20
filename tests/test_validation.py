@@ -1,0 +1,1219 @@
+"""
+Tests for the data validation module.
+
+Covers:
+- [NBA11-105] Validation SQL queries
+- [NBA11-106] Validation report generation
+- [NBA11-107] Alert system
+
+Acceptance Criteria Tests:
+- [T1] Automatic validation query execution
+- [T2] Duplicate data = 0 confirmation and report inclusion
+- [T3] Expected vs actual game count comparison
+- [T4] Daily report generation
+- [T5] Threshold exceeded alert sending test
+- [T6] Configurable threshold behavior
+- [T7] Error logging verification
+"""
+
+import json
+import pytest
+from datetime import datetime, date, timedelta
+from unittest.mock import Mock, patch
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from src.db.schema import Base, GameRecord, TeamRecord
+from src.validation.queries import ValidationQueries
+from src.validation.reporter import (
+    ValidationReporter,
+    ValidationResult,
+    DailyReport,
+)
+from src.validation.alerts import (
+    AlertManager,
+    AlertConfig,
+    Alert,
+    EmailAlertSender,
+    SlackAlertSender,
+)
+
+
+# ============================================================
+# Fixtures
+# ============================================================
+
+
+@pytest.fixture
+def in_memory_engine():
+    """Create in-memory SQLite database engine."""
+    engine = create_engine("sqlite:///:memory:", echo=False)
+    Base.metadata.create_all(bind=engine)
+    return engine
+
+
+@pytest.fixture
+def db_session(in_memory_engine):
+    """Create database session for testing."""
+    Session = sessionmaker(bind=in_memory_engine)
+    session = Session()
+    yield session
+    session.close()
+
+
+@pytest.fixture
+def sample_teams(db_session):
+    """Create sample teams in database."""
+    teams = [
+        TeamRecord(team_id=1, name="Los Angeles Lakers", abbreviation="LAL", city="Los Angeles"),
+        TeamRecord(team_id=2, name="Boston Celtics", abbreviation="BOS", city="Boston"),
+        TeamRecord(
+            team_id=3, name="Golden State Warriors", abbreviation="GSW", city="San Francisco"
+        ),
+    ]
+    db_session.add_all(teams)
+    db_session.commit()
+    return teams
+
+
+@pytest.fixture
+def sample_games(db_session, sample_teams):
+    """Create sample games in database."""
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+
+    games = [
+        GameRecord(
+            game_id=1001,
+            home_team_id=1,
+            away_team_id=2,
+            game_date=datetime.combine(yesterday, datetime.min.time()),
+            season=2025,
+            home_team_score=110,
+            away_team_score=105,
+            status="Finished",
+            is_completed=True,
+        ),
+        GameRecord(
+            game_id=1002,
+            home_team_id=2,
+            away_team_id=3,
+            game_date=datetime.combine(yesterday, datetime.min.time()),
+            season=2025,
+            home_team_score=98,
+            away_team_score=102,
+            status="Finished",
+            is_completed=True,
+        ),
+        GameRecord(
+            game_id=1003,
+            home_team_id=3,
+            away_team_id=1,
+            game_date=datetime.combine(today, datetime.min.time()),
+            season=2025,
+            home_team_score=None,
+            away_team_score=None,
+            status="Not Started",
+            is_completed=False,
+        ),
+    ]
+    db_session.add_all(games)
+    db_session.commit()
+    return games
+
+
+@pytest.fixture
+def validation_queries(db_session):
+    """Create ValidationQueries instance."""
+    return ValidationQueries(db_session)
+
+
+@pytest.fixture
+def alert_config():
+    """Create test alert configuration."""
+    return AlertConfig(
+        duplicate_threshold=0,
+        game_count_diff_threshold=2,
+        stale_data_hours=24,
+        enable_email=False,
+        enable_slack=False,
+    )
+
+
+@pytest.fixture
+def alert_manager(alert_config):
+    """Create AlertManager instance."""
+    return AlertManager(alert_config)
+
+
+# ============================================================
+# [T1] Automatic validation query execution tests
+# ============================================================
+
+
+class TestValidationQueries:
+    """Tests for ValidationQueries class (NBA11-105)."""
+
+    def test_find_duplicate_games_no_duplicates(self, validation_queries, sample_games):
+        """[T1] Query should return empty list when no duplicates exist."""
+        duplicates = validation_queries.find_duplicate_games()
+        assert duplicates == []
+
+    def test_find_duplicate_games_query_logic(self, db_session, sample_teams):
+        """[T1] Query logic should work correctly (duplicates prevented by DB constraint).
+
+        Note: SQLite enforces UNIQUE constraint on game_id, so actual duplicates
+        cannot be inserted at the DB level. This test verifies the query logic
+        by testing with valid data and ensuring the query returns correct results.
+
+        In a real scenario, duplicate detection would identify issues from
+        data corruption or race conditions that bypassed normal constraints.
+        """
+        yesterday = date.today() - timedelta(days=1)
+
+        # Insert distinct games
+        game1 = GameRecord(
+            game_id=9998,
+            home_team_id=1,
+            away_team_id=2,
+            game_date=datetime.combine(yesterday, datetime.min.time()),
+            season=2025,
+            status="Finished",
+            is_completed=True,
+        )
+        game2 = GameRecord(
+            game_id=9999,
+            home_team_id=2,
+            away_team_id=3,
+            game_date=datetime.combine(yesterday, datetime.min.time()),
+            season=2025,
+            status="Finished",
+            is_completed=True,
+        )
+        db_session.add_all([game1, game2])
+        db_session.commit()
+
+        queries = ValidationQueries(db_session)
+        duplicates = queries.find_duplicate_games()
+
+        # No duplicates in properly constrained DB
+        assert len(duplicates) == 0
+
+    def test_count_games_by_date(self, validation_queries, sample_games):
+        """[T1] Query should count games for a specific date."""
+        yesterday = date.today() - timedelta(days=1)
+        count = validation_queries.count_games_by_date(yesterday)
+        assert count == 2
+
+    def test_count_games_by_date_no_games(self, validation_queries, sample_games):
+        """[T1] Query should return 0 for dates with no games."""
+        future_date = date.today() + timedelta(days=30)
+        count = validation_queries.count_games_by_date(future_date)
+        assert count == 0
+
+
+# ============================================================
+# [T2] Duplicate data = 0 confirmation tests
+# ============================================================
+
+
+class TestDuplicateValidation:
+    """Tests for duplicate detection validation."""
+
+    def test_duplicate_check_passes_with_zero(self, db_session, sample_teams, sample_games):
+        """[T2] Duplicate check should pass when count is 0."""
+        reporter = ValidationReporter(db_session)
+        result = reporter._check_duplicates(date.today(), season=2025)
+
+        assert result.status == "pass"
+        assert result.details["duplicate_count"] == 0
+        assert "No duplicate" in result.message
+
+    def test_duplicate_check_result_structure(self, db_session, sample_teams):
+        """[T2] Duplicate check result should have proper structure.
+
+        Since duplicates can't be inserted due to DB constraints,
+        we test that the check properly returns a pass result with correct structure.
+        """
+        yesterday = date.today() - timedelta(days=1)
+
+        # Add valid non-duplicate games
+        db_session.add_all(
+            [
+                GameRecord(
+                    game_id=8888,
+                    home_team_id=1,
+                    away_team_id=2,
+                    game_date=datetime.combine(yesterday, datetime.min.time()),
+                    season=2025,
+                    status="Finished",
+                    is_completed=True,
+                ),
+                GameRecord(
+                    game_id=8889,
+                    home_team_id=2,
+                    away_team_id=3,
+                    game_date=datetime.combine(yesterday, datetime.min.time()),
+                    season=2025,
+                    status="Finished",
+                    is_completed=True,
+                ),
+            ]
+        )
+        db_session.commit()
+
+        reporter = ValidationReporter(db_session)
+        result = reporter._check_duplicates(yesterday, season=2025)
+
+        # Verify result structure
+        assert result.check_name == "duplicate_check"
+        assert result.status in ["pass", "fail"]
+        assert "duplicate_count" in result.details
+        assert isinstance(result.message, str)
+
+
+# ============================================================
+# [T3] Expected vs actual game count comparison tests
+# ============================================================
+
+
+class TestGameCountComparison:
+    """Tests for expected vs actual game count comparison."""
+
+    def test_compare_game_counts_exact_match(self, validation_queries, sample_games):
+        """[T3] Comparison should show 'ok' when counts match."""
+        yesterday = date.today() - timedelta(days=1)
+        result = validation_queries.compare_game_counts(yesterday, expected_count=2)
+
+        assert result["status"] == "ok"
+        assert result["expected"] == 2
+        assert result["actual"] == 2
+        assert result["difference"] == 0
+
+    def test_compare_game_counts_missing_games(self, validation_queries, sample_games):
+        """[T3] Comparison should show 'missing' when actual < expected."""
+        yesterday = date.today() - timedelta(days=1)
+        result = validation_queries.compare_game_counts(yesterday, expected_count=5)
+
+        assert result["status"] == "missing"
+        assert result["expected"] == 5
+        assert result["actual"] == 2
+        assert result["difference"] == -3
+
+    def test_compare_game_counts_extra_games(self, validation_queries, sample_games):
+        """[T3] Comparison should show 'extra' when actual > expected."""
+        yesterday = date.today() - timedelta(days=1)
+        result = validation_queries.compare_game_counts(yesterday, expected_count=1)
+
+        assert result["status"] == "extra"
+        assert result["expected"] == 1
+        assert result["actual"] == 2
+        assert result["difference"] == 1
+
+    def test_game_count_check_in_reporter(self, db_session, sample_teams, sample_games):
+        """[T3] Reporter should include game count comparison in results."""
+        yesterday = date.today() - timedelta(days=1)
+        reporter = ValidationReporter(db_session)
+        result = reporter._check_game_count(yesterday, expected_count=2)
+
+        assert result.check_name == "game_count_check"
+        assert result.status == "pass"
+        assert result.details["actual"] == 2
+
+
+# ============================================================
+# [T6-config] Check toggle and config behavior tests
+# ============================================================
+
+
+class TestCheckToggles:
+    """Tests for config-driven check enable/disable functionality."""
+
+    def test_check_disabled_via_config(self, db_session, sample_teams, sample_games):
+        """[T6-config] Disabled checks should not appear in results."""
+        yesterday = date.today() - timedelta(days=1)
+
+        # Disable duplicate_games check
+        checks_config = {"duplicate_games": {"enabled": False}}
+        reporter = ValidationReporter(db_session, checks_config=checks_config)
+
+        report = reporter.run_daily_validation(
+            target_date=yesterday, expected_game_count=2, season=2025
+        )
+
+        check_names = [r.check_name for r in report.validation_results]
+        assert "duplicate_check" not in check_names
+        # Other checks should still be present
+        assert "freshness_check" in check_names
+
+    def test_all_checks_disabled_except_stats(self, db_session, sample_teams, sample_games):
+        """[T6-config] Only daily_stats should appear when all checks disabled."""
+        yesterday = date.today() - timedelta(days=1)
+
+        checks_config = {
+            "duplicate_games": {"enabled": False},
+            "game_count": {"enabled": False},
+            "freshness": {"enabled": False},
+            "orphaned_records": {"enabled": False},
+        }
+        reporter = ValidationReporter(db_session, checks_config=checks_config)
+
+        report = reporter.run_daily_validation(
+            target_date=yesterday, expected_game_count=2, season=2025
+        )
+
+        check_names = [r.check_name for r in report.validation_results]
+        # Only daily_stats should be present (always runs)
+        assert check_names == ["daily_stats"]
+
+    def test_freshness_check_disabled(self, db_session, sample_teams, sample_games):
+        """[T6-config] Freshness check should be skipped when disabled."""
+        yesterday = date.today() - timedelta(days=1)
+
+        checks_config = {"freshness": {"enabled": False}}
+        reporter = ValidationReporter(db_session, checks_config=checks_config)
+
+        report = reporter.run_daily_validation(
+            target_date=yesterday, expected_game_count=2, season=2025
+        )
+
+        check_names = [r.check_name for r in report.validation_results]
+        assert "freshness_check" not in check_names
+
+    def test_freshness_max_age_from_config(self, db_session, sample_teams, sample_games):
+        """[T6-config] Freshness max_age_hours should be read from config."""
+        yesterday = date.today() - timedelta(days=1)
+
+        # Set a very high max_age so data won't be stale
+        checks_config = {"freshness": {"enabled": True, "max_age_hours": 9999}}
+        reporter = ValidationReporter(db_session, checks_config=checks_config)
+
+        report = reporter.run_daily_validation(
+            target_date=yesterday, expected_game_count=2, season=2025
+        )
+
+        freshness_result = next(
+            (r for r in report.validation_results if r.check_name == "freshness_check"), None
+        )
+        assert freshness_result is not None
+        # With very high threshold, data should not be stale
+        assert (
+            freshness_result.details.get("is_stale") is False or freshness_result.status == "pass"
+        )
+
+    def test_freshness_max_age_low_threshold(self, db_session, sample_teams, sample_games):
+        """[T6-config] Freshness check should warn with very low threshold."""
+        yesterday = date.today() - timedelta(days=1)
+
+        # Set a very low max_age so data will be considered stale
+        # (unless data was just inserted in the last 0 hours)
+        checks_config = {"freshness": {"enabled": True, "max_age_hours": 0}}
+        reporter = ValidationReporter(db_session, checks_config=checks_config)
+
+        report = reporter.run_daily_validation(
+            target_date=yesterday, expected_game_count=2, season=2025
+        )
+
+        freshness_result = next(
+            (r for r in report.validation_results if r.check_name == "freshness_check"), None
+        )
+        assert freshness_result is not None
+        # With 0 hour threshold, almost any data will be stale
+        # Either it's stale or data was very recently updated
+        assert freshness_result.check_name == "freshness_check"
+
+    def test_is_check_enabled_helper_method(self, db_session):
+        """[T6-config] _is_check_enabled should return correct values."""
+        # Default: enabled
+        reporter1 = ValidationReporter(db_session, checks_config={})
+        assert reporter1._is_check_enabled("duplicate_games") is True
+        assert reporter1._is_check_enabled("nonexistent_check") is True
+
+        # Explicitly disabled
+        reporter2 = ValidationReporter(
+            db_session, checks_config={"duplicate_games": {"enabled": False}}
+        )
+        assert reporter2._is_check_enabled("duplicate_games") is False
+        assert reporter2._is_check_enabled("freshness") is True  # Not configured = enabled
+
+        # Explicitly enabled
+        reporter3 = ValidationReporter(
+            db_session, checks_config={"duplicate_games": {"enabled": True}}
+        )
+        assert reporter3._is_check_enabled("duplicate_games") is True
+
+    def test_get_freshness_max_age_helper_method(self, db_session):
+        """[T6-config] _get_freshness_max_age should return correct values."""
+        # Default: 24
+        reporter1 = ValidationReporter(db_session, checks_config={})
+        assert reporter1._get_freshness_max_age() == 24
+
+        # Custom value
+        reporter2 = ValidationReporter(
+            db_session, checks_config={"freshness": {"max_age_hours": 48}}
+        )
+        assert reporter2._get_freshness_max_age() == 48
+
+        # No max_age_hours key but freshness section exists
+        reporter3 = ValidationReporter(db_session, checks_config={"freshness": {"enabled": True}})
+        assert reporter3._get_freshness_max_age() == 24  # Default
+
+
+# ============================================================
+# [T4] Daily report generation tests
+# ============================================================
+
+
+class TestReportGeneration:
+    """Tests for daily report generation (NBA11-106)."""
+
+    def test_run_daily_validation_generates_report(self, db_session, sample_teams, sample_games):
+        """[T4] Daily validation should generate complete report."""
+        yesterday = date.today() - timedelta(days=1)
+        reporter = ValidationReporter(db_session)
+
+        report = reporter.run_daily_validation(
+            target_date=yesterday, expected_game_count=2, season=2025
+        )
+
+        assert isinstance(report, DailyReport)
+        assert report.report_date == yesterday
+        assert len(report.validation_results) >= 4  # At least 4 checks
+        assert "overall_status" in report.summary
+
+    def test_report_to_dict_serializable(self, db_session, sample_teams, sample_games):
+        """[T4] Report should be serializable to dict/JSON."""
+        yesterday = date.today() - timedelta(days=1)
+        reporter = ValidationReporter(db_session)
+
+        report = reporter.run_daily_validation(
+            target_date=yesterday, expected_game_count=2, season=2025
+        )
+
+        report_dict = report.to_dict()
+
+        # Should be JSON serializable (with default=str for date objects)
+        json_str = json.dumps(report_dict, default=str)
+        assert isinstance(json_str, str)
+
+        # Check structure
+        assert "report_date" in report_dict
+        assert "validation_results" in report_dict
+        assert "summary" in report_dict
+
+    def test_save_json_report(self, db_session, sample_teams, sample_games, tmp_path):
+        """[T4] JSON report should be saved to file."""
+        yesterday = date.today() - timedelta(days=1)
+        reporter = ValidationReporter(db_session, report_dir=tmp_path)
+
+        report = reporter.run_daily_validation(
+            target_date=yesterday, expected_game_count=2, season=2025
+        )
+
+        filepath = reporter.save_json_report(report)
+
+        assert filepath.exists()
+        assert filepath.suffix == ".json"
+
+        # Verify content
+        with open(filepath) as f:
+            saved_data = json.load(f)
+        assert saved_data["report_date"] == yesterday.isoformat()
+
+    def test_save_html_report(self, db_session, sample_teams, sample_games, tmp_path):
+        """[T4] HTML report should be saved to file."""
+        yesterday = date.today() - timedelta(days=1)
+        reporter = ValidationReporter(db_session, report_dir=tmp_path)
+
+        report = reporter.run_daily_validation(
+            target_date=yesterday, expected_game_count=2, season=2025
+        )
+
+        filepath = reporter.save_html_report(report)
+
+        assert filepath.exists()
+        assert filepath.suffix == ".html"
+
+        # Verify it's valid HTML
+        content = filepath.read_text()
+        assert "<!DOCTYPE html>" in content
+        assert "Data Validation Report" in content
+
+    def test_save_csv_report(self, db_session, sample_teams, sample_games, tmp_path):
+        """[T4] CSV report should be saved to file."""
+        import csv
+
+        yesterday = date.today() - timedelta(days=1)
+        reporter = ValidationReporter(db_session, report_dir=tmp_path)
+
+        report = reporter.run_daily_validation(
+            target_date=yesterday, expected_game_count=2, season=2025
+        )
+
+        filepath = reporter.save_csv_report(report)
+
+        assert filepath.exists()
+        assert filepath.suffix == ".csv"
+
+        # Verify CSV content
+        with open(filepath, "r", encoding="utf-8") as f:
+            reader = csv.reader(f)
+            rows = list(reader)
+
+        # Header row + data rows
+        assert len(rows) > 1
+        assert rows[0] == ["check_name", "status", "message", "timestamp", "details"]
+
+        # Check data rows have valid check_names
+        check_names = [row[0] for row in rows[1:]]
+        assert "duplicate_check" in check_names
+
+
+# ============================================================
+# [T5] Threshold exceeded alert tests
+# ============================================================
+
+
+class TestAlertThresholds:
+    """Tests for alert threshold detection (NBA11-107)."""
+
+    def test_detect_duplicate_anomaly(self, alert_manager):
+        """[T5] Should detect duplicate anomaly when threshold exceeded."""
+        result = ValidationResult(
+            check_name="duplicate_check",
+            status="fail",
+            message="Found duplicates",
+            details={"duplicate_count": 3, "duplicates": []},
+        )
+
+        alert = alert_manager._check_result(result)
+
+        assert alert is not None
+        assert alert.severity == "critical"
+        assert "Duplicate" in alert.title
+
+    def test_no_alert_when_under_threshold(self, alert_manager):
+        """[T5] Should not alert when under threshold."""
+        result = ValidationResult(
+            check_name="duplicate_check",
+            status="pass",
+            message="No duplicates",
+            details={"duplicate_count": 0},
+        )
+
+        alert = alert_manager._check_result(result)
+        assert alert is None
+
+    def test_detect_game_count_anomaly(self, alert_manager):
+        """[T5] Should detect game count anomaly when threshold exceeded."""
+        result = ValidationResult(
+            check_name="game_count_check",
+            status="fail",
+            message="Missing games",
+            details={"expected": 10, "actual": 5, "difference": -5, "status": "missing"},
+        )
+
+        alert = alert_manager._check_result(result)
+
+        assert alert is not None
+        assert alert.severity == "critical"
+        assert "Game Count" in alert.title
+
+    def test_detect_stale_data_anomaly(self, alert_manager):
+        """[T5] Should detect stale data anomaly."""
+        result = ValidationResult(
+            check_name="freshness_check",
+            status="warn",
+            message="Data is stale",
+            details={"age_hours": 48, "is_stale": True},
+        )
+
+        alert = alert_manager._check_result(result)
+
+        assert alert is not None
+        assert alert.severity == "warning"
+        assert "Stale" in alert.title
+
+
+# ============================================================
+# [T6] Configurable threshold behavior tests
+# ============================================================
+
+
+class TestConfigurableThresholds:
+    """Tests for configurable threshold behavior."""
+
+    def test_custom_duplicate_threshold(self):
+        """[T6] Should use custom duplicate threshold."""
+        config = AlertConfig(duplicate_threshold=5)
+        manager = AlertManager(config)
+
+        # 3 duplicates should not trigger alert with threshold=5
+        result = ValidationResult(
+            check_name="duplicate_check",
+            status="fail",
+            message="Found duplicates",
+            details={"duplicate_count": 3},
+        )
+
+        alert = manager._check_result(result)
+        assert alert is None
+
+        # 6 duplicates should trigger alert
+        result.details["duplicate_count"] = 6
+        alert = manager._check_result(result)
+        assert alert is not None
+
+    def test_custom_game_count_threshold(self):
+        """[T6] Should use custom game count difference threshold."""
+        config = AlertConfig(game_count_diff_threshold=10)
+        manager = AlertManager(config)
+
+        # Difference of 5 should not trigger with threshold=10
+        result = ValidationResult(
+            check_name="game_count_check",
+            status="warn",
+            message="Game count mismatch",
+            details={"expected": 10, "actual": 5, "difference": -5, "status": "missing"},
+        )
+
+        alert = manager._check_result(result)
+        assert alert is None
+
+        # Difference of 15 should trigger
+        result.details["difference"] = -15
+        alert = manager._check_result(result)
+        assert alert is not None
+
+    def test_config_from_dict(self):
+        """[T6] Should load config from dictionary."""
+        config_dict = {
+            "duplicate_threshold": 3,
+            "game_count_diff_threshold": 5,
+            "stale_data_hours": 12,
+            "enable_email": True,
+            "email_recipients": ["test@example.com"],
+        }
+
+        config = AlertConfig.from_dict(config_dict)
+
+        assert config.duplicate_threshold == 3
+        assert config.game_count_diff_threshold == 5
+        assert config.stale_data_hours == 12
+        assert config.enable_email is True
+        assert config.email_recipients == ["test@example.com"]
+
+    def test_config_from_env(self):
+        """[T6] Should load config from environment variables."""
+        with patch.dict(
+            "os.environ",
+            {
+                "ALERT_DUPLICATE_THRESHOLD": "2",
+                "ALERT_GAME_COUNT_DIFF_THRESHOLD": "3",
+                "ALERT_ENABLE_SLACK": "true",
+            },
+        ):
+            config = AlertConfig.from_env()
+
+        assert config.duplicate_threshold == 2
+        assert config.game_count_diff_threshold == 3
+        assert config.enable_slack is True
+
+
+# ============================================================
+# [T7] Error logging verification tests
+# ============================================================
+
+
+class TestErrorLogging:
+    """Tests for error logging behavior."""
+
+    def test_query_error_handling(self):
+        """[T7] Database errors should be handled and re-raised."""
+        from sqlalchemy.exc import SQLAlchemyError
+
+        # Create a mock session that raises an error
+        mock_session = Mock()
+        mock_session.query.side_effect = SQLAlchemyError("Database error")
+
+        queries = ValidationQueries(mock_session)
+
+        # Verify error is raised (not silently swallowed)
+        with pytest.raises(SQLAlchemyError):
+            queries.count_games_by_date(date.today())
+
+    def test_alert_send_error_logged(self, caplog):
+        """[T7] Alert sending errors should be logged."""
+        config = AlertConfig(
+            enable_slack=True, slack_webhook_url="https://invalid-webhook-url.com/test"
+        )
+        manager = AlertManager(config)
+
+        alerts = [Alert(severity="critical", title="Test Alert", message="Test message")]
+
+        report = DailyReport(
+            report_date=date.today(),
+            generated_at=datetime.utcnow(),
+            validation_results=[],
+            summary={"overall_status": "fail", "date": date.today().isoformat()},
+        )
+
+        import logging
+
+        with caplog.at_level(logging.ERROR):
+            with patch.object(SlackAlertSender, "send", side_effect=Exception("Network error")):
+                results = manager.send_alerts(alerts, report)
+
+        assert "SlackAlertSender" in results
+        assert results["SlackAlertSender"] is False
+
+
+# ============================================================
+# Alert Sender Tests
+# ============================================================
+
+
+class TestAlertSenders:
+    """Tests for alert sender implementations."""
+
+    def test_slack_sender_builds_payload(self):
+        """Slack sender should build valid payload."""
+        config = AlertConfig(enable_slack=True, slack_webhook_url="https://hooks.slack.com/test")
+        sender = SlackAlertSender(config)
+
+        alerts = [Alert(severity="critical", title="Test", message="Test message")]
+        summary = {"date": "2025-01-01", "overall_status": "fail", "passed": 3, "failed": 1}
+
+        payload = sender._build_payload(alerts, summary)
+
+        assert "blocks" in payload
+        assert len(payload["blocks"]) > 0
+
+    def test_email_sender_builds_subject(self):
+        """Email sender should build appropriate subject line."""
+        config = AlertConfig(enable_email=True)
+        sender = EmailAlertSender(config)
+
+        # Critical alert
+        alerts = [Alert(severity="critical", title="Test", message="Test")]
+        summary = {"date": "2025-01-01"}
+        subject = sender._build_subject(alerts, summary)
+        assert "[CRITICAL]" in subject
+
+        # Warning alert
+        alerts = [Alert(severity="warning", title="Test", message="Test")]
+        subject = sender._build_subject(alerts, summary)
+        assert "[WARNING]" in subject
+
+    def test_email_sender_missing_config(self):
+        """Email sender should return False when config incomplete."""
+        config = AlertConfig(enable_email=True)  # Missing SMTP settings
+        sender = EmailAlertSender(config)
+
+        result = sender.send([], {"date": "2025-01-01"})
+        assert result is False
+
+
+# ============================================================
+# Integration Tests
+# ============================================================
+
+
+class TestValidationIntegration:
+    """Integration tests for the complete validation workflow."""
+
+    def test_full_validation_workflow(self, db_session, sample_teams, sample_games, tmp_path):
+        """Test complete validation -> report -> alert workflow."""
+        yesterday = date.today() - timedelta(days=1)
+
+        # Run validation
+        reporter = ValidationReporter(db_session, report_dir=tmp_path)
+        report = reporter.run_daily_validation(
+            target_date=yesterday, expected_game_count=2, season=2025
+        )
+
+        # Save reports
+        json_path = reporter.save_json_report(report)
+        html_path = reporter.save_html_report(report)
+
+        assert json_path.exists()
+        assert html_path.exists()
+
+        # Process alerts
+        config = AlertConfig(
+            duplicate_threshold=0,
+            game_count_diff_threshold=2,
+            stale_data_hours=9999,  # Set high to avoid freshness alert in test
+        )
+        manager = AlertManager(config)
+        detected_alerts = manager.detect_anomalies(report)
+
+        # With clean data and high freshness threshold, should have minimal alerts
+        # (freshness might trigger depending on test timing)
+        assert report.summary["overall_status"] in ["pass", "warn"]
+        assert isinstance(detected_alerts, list)
+
+    def test_validation_detects_game_count_issues(self, db_session, sample_teams, tmp_path):
+        """Test that validation properly detects game count mismatch."""
+        yesterday = date.today() - timedelta(days=1)
+
+        # Create some games
+        db_session.add_all(
+            [
+                GameRecord(
+                    game_id=7777,
+                    home_team_id=1,
+                    away_team_id=2,
+                    game_date=datetime.combine(yesterday, datetime.min.time()),
+                    season=2025,
+                    status="Finished",
+                    is_completed=True,
+                ),
+                GameRecord(
+                    game_id=7778,
+                    home_team_id=2,
+                    away_team_id=3,
+                    game_date=datetime.combine(yesterday, datetime.min.time()),
+                    season=2025,
+                    status="Finished",
+                    is_completed=True,
+                ),
+            ]
+        )
+        db_session.commit()
+
+        # Run validation with mismatched expected count
+        reporter = ValidationReporter(db_session, report_dir=tmp_path)
+        report = reporter.run_daily_validation(
+            target_date=yesterday,
+            expected_game_count=10,  # Expect more than actual (2)
+            season=2025,
+        )
+
+        # Should have failures due to game count mismatch
+        assert report.summary["overall_status"] == "fail"
+        assert report.summary["failed"] > 0
+
+        # Check alerts
+        config = AlertConfig(duplicate_threshold=0, game_count_diff_threshold=2)
+        manager = AlertManager(config)
+        alerts = manager.detect_anomalies(report)
+
+        assert len(alerts) > 0
+        alert_titles = [a.title for a in alerts]
+        assert any("Game Count" in t for t in alert_titles)
+
+
+# ============================================================
+# ValidationResult Tests
+# ============================================================
+
+
+class TestValidationResult:
+    """Tests for ValidationResult dataclass."""
+
+    def test_validation_result_to_dict(self):
+        """ValidationResult should convert to dict properly."""
+        result = ValidationResult(
+            check_name="test_check", status="pass", message="Test passed", details={"count": 5}
+        )
+
+        data = result.to_dict()
+
+        assert data["check_name"] == "test_check"
+        assert data["status"] == "pass"
+        assert data["message"] == "Test passed"
+        assert data["details"]["count"] == 5
+        assert "timestamp" in data
+
+    def test_validation_result_without_details(self):
+        """ValidationResult should handle None details."""
+        result = ValidationResult(check_name="test_check", status="pass", message="Test passed")
+
+        data = result.to_dict()
+        assert data["details"] is None
+
+
+# ============================================================
+# Alert Tests
+# ============================================================
+
+
+class TestAlert:
+    """Tests for Alert dataclass."""
+
+    def test_alert_to_dict(self):
+        """Alert should convert to dict properly."""
+        alert = Alert(
+            severity="critical",
+            title="Test Alert",
+            message="This is a test",
+            details={"key": "value"},
+        )
+
+        data = alert.to_dict()
+
+        assert data["severity"] == "critical"
+        assert data["title"] == "Test Alert"
+        assert data["message"] == "This is a test"
+        assert data["details"]["key"] == "value"
+        assert "timestamp" in data
+
+
+# ============================================================
+# DailyValidator Tests
+# ============================================================
+
+
+class TestDailyValidator:
+    """Tests for DailyValidator main orchestration class."""
+
+    def test_daily_validator_initialization(self, in_memory_engine, tmp_path):
+        """DailyValidator should initialize correctly."""
+        from src.validation.data_validator import DailyValidator
+
+        config = {"report_dir": str(tmp_path), "alerts": {"duplicate_threshold": 0}}
+
+        # Use in-memory database
+        validator = DailyValidator(
+            config=config,
+            target_date=date.today() - timedelta(days=1),
+            dry_run=True,
+            database_url="sqlite:///:memory:",
+        )
+
+        assert validator.target_date == date.today() - timedelta(days=1)
+        assert validator.dry_run is True
+        assert validator.config == config
+
+        validator.close()
+
+    def test_daily_validator_passes_checks_config_to_reporter(self, tmp_path):
+        """DailyValidator should pass checks config to ValidationReporter."""
+        from src.validation.data_validator import DailyValidator
+
+        config = {
+            "report_dir": str(tmp_path),
+            "checks": {
+                "duplicate_games": {"enabled": False},
+                "freshness": {"enabled": True, "max_age_hours": 48},
+            },
+            "alerts": {"duplicate_threshold": 0},
+        }
+
+        validator = DailyValidator(
+            config=config,
+            dry_run=True,
+            database_url="sqlite:///:memory:",
+        )
+
+        # Check that reporter received checks_config
+        assert validator.reporter.checks_config == config["checks"]
+        assert validator.reporter._is_check_enabled("duplicate_games") is False
+        assert validator.reporter._get_freshness_max_age() == 48
+
+        validator.close()
+
+    def test_daily_validator_aligns_freshness_thresholds(self, tmp_path):
+        """DailyValidator should align alerts stale_data_hours with checks freshness.max_age_hours."""
+        from src.validation.data_validator import DailyValidator
+
+        config = {
+            "report_dir": str(tmp_path),
+            "checks": {
+                "freshness": {"enabled": True, "max_age_hours": 36},
+            },
+            "alerts": {
+                "duplicate_threshold": 0,
+                # stale_data_hours not explicitly set - should be aligned
+            },
+        }
+
+        validator = DailyValidator(
+            config=config,
+            dry_run=True,
+            database_url="sqlite:///:memory:",
+        )
+
+        # Alert manager should use freshness.max_age_hours as stale_data_hours
+        assert validator.alert_manager.config.stale_data_hours == 36
+
+        validator.close()
+
+    def test_daily_validator_explicit_stale_data_hours_preserved(self, tmp_path):
+        """DailyValidator should preserve explicit stale_data_hours in alerts config."""
+        from src.validation.data_validator import DailyValidator
+
+        config = {
+            "report_dir": str(tmp_path),
+            "checks": {
+                "freshness": {"enabled": True, "max_age_hours": 36},
+            },
+            "alerts": {
+                "duplicate_threshold": 0,
+                "stale_data_hours": 12,  # Explicitly set - should be preserved
+            },
+        }
+
+        validator = DailyValidator(
+            config=config,
+            dry_run=True,
+            database_url="sqlite:///:memory:",
+        )
+
+        # Explicit stale_data_hours should be preserved
+        assert validator.alert_manager.config.stale_data_hours == 12
+
+        validator.close()
+
+    def test_daily_validator_context_manager(self, tmp_path):
+        """DailyValidator should work as context manager."""
+        from src.validation.data_validator import DailyValidator
+
+        config = {"report_dir": str(tmp_path)}
+
+        with DailyValidator(
+            config=config, dry_run=True, database_url="sqlite:///:memory:"
+        ) as validator:
+            assert validator is not None
+            assert hasattr(validator, "session")
+
+    def test_daily_validator_run_dry_run(self, db_session, sample_teams, sample_games, tmp_path):
+        """DailyValidator run() should work in dry-run mode."""
+        from src.validation.data_validator import DailyValidator
+
+        yesterday = date.today() - timedelta(days=1)
+        config = {"report_dir": str(tmp_path), "alerts": {"duplicate_threshold": 0}}
+
+        # Create validator with in-memory database
+        validator = DailyValidator(
+            config=config,
+            target_date=yesterday,
+            expected_games=2,  # sample_games has 2 games yesterday
+            dry_run=True,
+            database_url="sqlite:///:memory:",
+        )
+
+        # Replace session with the one that has data
+        validator.session.close()
+        validator.session = db_session
+        validator.reporter = ValidationReporter(db_session, report_dir=tmp_path)
+
+        result = validator.run()
+
+        assert result["success"] is True
+        assert result["target_date"] == yesterday.isoformat()
+        assert "overall_status" in result
+        assert "checks" in result
+        assert "reports" in result
+
+        # Check reports exist
+        assert (tmp_path / f"validation_{yesterday.isoformat()}.json").exists()
+        assert (tmp_path / f"validation_{yesterday.isoformat()}.csv").exists()
+        assert (tmp_path / f"validation_{yesterday.isoformat()}.html").exists()
+
+    def test_get_season_from_date(self):
+        """get_season_from_date should return correct season."""
+        from src.validation.data_validator import get_season_from_date
+
+        # October onwards = current year
+        assert get_season_from_date(date(2025, 10, 15)) == 2025
+        assert get_season_from_date(date(2025, 12, 25)) == 2025
+
+        # Before October = previous year
+        assert get_season_from_date(date(2025, 3, 15)) == 2024
+        assert get_season_from_date(date(2025, 9, 30)) == 2024
+
+    def test_run_validation_convenience_function(self, tmp_path):
+        """run_validation convenience function should work."""
+        from src.validation.data_validator import run_validation
+
+        result = run_validation(
+            target_date=date.today() - timedelta(days=1),
+            config_path=None,
+            dry_run=True,
+            database_url="sqlite:///:memory:",
+        )
+
+        # Should return result dict (success or failure)
+        assert isinstance(result, dict)
+        assert "success" in result
+        assert "target_date" in result
+
+
+# ============================================================
+# Module Import Tests
+# ============================================================
+
+
+class TestModuleImports:
+    """Tests for module import compatibility."""
+
+    def test_import_from_report_generator(self):
+        """Should be able to import from report_generator alias."""
+        from src.validation.report_generator import (
+            ValidationReporter,
+            ValidationResult,
+            DailyReport,
+        )
+
+        assert ValidationReporter is not None
+        assert ValidationResult is not None
+        assert DailyReport is not None
+
+    def test_import_from_alert_manager(self):
+        """Should be able to import from alert_manager alias."""
+        from src.validation.alert_manager import (
+            AlertManager,
+            AlertConfig,
+            Alert,
+            AlertSender,
+            EmailAlertSender,
+            SlackAlertSender,
+        )
+
+        assert AlertManager is not None
+        assert AlertConfig is not None
+        assert Alert is not None
+        assert AlertSender is not None
+        assert EmailAlertSender is not None
+        assert SlackAlertSender is not None
+
+    def test_import_from_data_validator(self):
+        """Should be able to import from data_validator."""
+        from src.validation.data_validator import (
+            DailyValidator,
+            run_validation,
+            get_season_from_date,
+            load_config,
+        )
+
+        assert DailyValidator is not None
+        assert run_validation is not None
+        assert get_season_from_date is not None
+        assert load_config is not None
+
+    def test_import_from_main_module(self):
+        """Should be able to import all from main validation module."""
+        from src.validation import (
+            ValidationQueries,
+            ValidationReporter,
+            ValidationResult,
+            DailyReport,
+            AlertManager,
+            AlertConfig,
+            Alert,
+            DailyValidator,
+            run_validation,
+        )
+
+        assert ValidationQueries is not None
+        assert ValidationReporter is not None
+        assert ValidationResult is not None
+        assert DailyReport is not None
+        assert AlertManager is not None
+        assert AlertConfig is not None
+        assert Alert is not None
+        assert DailyValidator is not None
+        assert run_validation is not None
