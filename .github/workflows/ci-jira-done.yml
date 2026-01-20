@@ -59,7 +59,7 @@ jobs:
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
 
 
-      - name: Transition Jira issue to Done
+      - name: Transition Jira issue to 완료
         uses: atlassian/gajira-transition@v3
         with:
           issue: ${{ steps.issue.outputs.issue_key }}
