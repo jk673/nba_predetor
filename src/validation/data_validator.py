@@ -22,15 +22,16 @@ Usage:
 """
 
 import logging
-from datetime import datetime, date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Any
 
 import yaml
 
 from src.db.repository import DatabaseRepository
-from .reporter import ValidationReporter, DailyReport
-from .alerts import AlertManager, AlertConfig
+
+from .alerts import AlertConfig, AlertManager
+from .reporter import DailyReport, ValidationReporter
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ def get_season_from_date(target_date: date) -> int:
         return target_date.year - 1
 
 
-def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
+def load_config(config_path: Path | None = None) -> dict[str, Any]:
     """
     Load configuration from YAML file.
 
@@ -69,7 +70,7 @@ def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
         config_path = Path("configs/validation.yaml")
 
     if config_path.exists():
-        with open(config_path, "r", encoding="utf-8") as f:
+        with open(config_path, encoding="utf-8") as f:
             return yaml.safe_load(f) or {}
 
     logger.warning(f"Config file not found: {config_path}, using defaults")
@@ -95,11 +96,11 @@ class DailyValidator:
 
     def __init__(
         self,
-        config: Optional[Dict[str, Any]] = None,
-        target_date: Optional[date] = None,
-        expected_games: Optional[int] = None,
+        config: dict[str, Any] | None = None,
+        target_date: date | None = None,
+        expected_games: int | None = None,
         dry_run: bool = False,
-        database_url: Optional[str] = None,
+        database_url: str | None = None,
     ):
         """
         Initialize validator.
@@ -135,7 +136,7 @@ class DailyValidator:
             alert_config["stale_data_hours"] = freshness_max_age
         self.alert_manager = AlertManager(AlertConfig.from_dict(alert_config))
 
-    def run(self) -> Dict[str, Any]:
+    def run(self) -> dict[str, Any]:
         """
         Run complete validation process.
 
@@ -220,7 +221,7 @@ class DailyValidator:
         finally:
             self.close()
 
-    def _process_alerts(self, report: DailyReport) -> Dict[str, Any]:
+    def _process_alerts(self, report: DailyReport) -> dict[str, Any]:
         """
         Process alerts based on validation report.
 
@@ -247,7 +248,7 @@ class DailyValidator:
 
         return alert_result
 
-    def _log_summary(self, report: DailyReport, alert_result: Dict[str, Any]) -> None:
+    def _log_summary(self, report: DailyReport, alert_result: dict[str, Any]) -> None:
         """Log validation summary."""
         summary = report.summary
 
@@ -277,12 +278,12 @@ class DailyValidator:
 
 
 def run_validation(
-    target_date: Optional[date] = None,
-    expected_games: Optional[int] = None,
-    config_path: Optional[Path] = None,
+    target_date: date | None = None,
+    expected_games: int | None = None,
+    config_path: Path | None = None,
     dry_run: bool = False,
-    database_url: Optional[str] = None,
-) -> Dict[str, Any]:
+    database_url: str | None = None,
+) -> dict[str, Any]:
     """
     Convenience function to run validation.
 

@@ -5,6 +5,13 @@
 report_dir: "reports/validation"
 always_send_summary: false  # Send notifications even when no alerts
 
+# Threshold settings for triggering notifications
+# These are evaluated after validation checks complete
+thresholds:
+  duplicate_count_threshold: 0       # Alert if duplicates > 0
+  game_count_diff_threshold: 10.0    # Alert if diff > 10% (90% collection rate)
+  stale_data_hours: 24               # Alert if data older than 24 hours
+
 # Alert thresholds and notification settings
 alerts:
   # Thresholds for triggering alerts

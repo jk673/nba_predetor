@@ -6,9 +6,9 @@ with the requested file structure.
 """
 
 from .reporter import (
+    DailyReport,
     ValidationReporter,
     ValidationResult,
-    DailyReport,
 )
 
 __all__ = [

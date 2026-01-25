@@ -8,12 +8,12 @@ Provides queries for:
 """
 
 import logging
-from datetime import datetime, date
-from typing import Optional, List, Dict, Any
+from datetime import date, datetime
+from typing import Any
 
-from sqlalchemy import text, func
-from sqlalchemy.orm import Session
+from sqlalchemy import func, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from src.db.schema import GameRecord
 
@@ -40,8 +40,8 @@ class ValidationQueries:
         self.session = session
 
     def find_duplicate_games(
-        self, target_date: Optional[date] = None, season: Optional[int] = None
-    ) -> List[Dict[str, Any]]:
+        self, target_date: date | None = None, season: int | None = None
+    ) -> list[dict[str, Any]]:
         """
         Find duplicate game_id entries in the games table.
 
@@ -109,7 +109,7 @@ class ValidationQueries:
             logger.error(f"Error counting games by date: {e}")
             raise
 
-    def compare_game_counts(self, target_date: date, expected_count: int) -> Dict[str, Any]:
+    def compare_game_counts(self, target_date: date, expected_count: int) -> dict[str, Any]:
         """
         Compare expected vs actual game counts for a date.
 
@@ -157,7 +157,7 @@ class ValidationQueries:
             logger.error(f"Error comparing game counts: {e}")
             raise
 
-    def get_daily_game_stats(self, target_date: date) -> Dict[str, Any]:
+    def get_daily_game_stats(self, target_date: date) -> dict[str, Any]:
         """
         Get detailed statistics for games on a specific date.
 
@@ -203,7 +203,7 @@ class ValidationQueries:
             logger.error(f"Error getting daily game stats: {e}")
             raise
 
-    def find_orphaned_games(self) -> List[Dict[str, Any]]:
+    def find_orphaned_games(self) -> list[dict[str, Any]]:
         """
         Find games with missing team references.
 
@@ -213,7 +213,7 @@ class ValidationQueries:
         try:
             # Raw SQL for left join check
             sql = text("""
-                SELECT g.game_id, g.home_team_id, g.away_team_id, g.game_date
+                SELECT g.game_id, g.home_team_id, g.away_team_id, g.date
                 FROM games g
                 LEFT JOIN teams ht ON g.home_team_id = ht.team_id
                 LEFT JOIN teams at ON g.away_team_id = at.team_id
@@ -226,7 +226,7 @@ class ValidationQueries:
                     "game_id": row.game_id,
                     "home_team_id": row.home_team_id,
                     "away_team_id": row.away_team_id,
-                    "game_date": row.game_date,
+                    "game_date": row.date,
                 }
                 for row in result
             ]
@@ -238,7 +238,7 @@ class ValidationQueries:
             logger.error(f"Error finding orphaned games: {e}")
             raise
 
-    def check_data_freshness(self, max_age_hours: int = 24) -> Dict[str, Any]:
+    def check_data_freshness(self, max_age_hours: int = 24) -> dict[str, Any]:
         """
         Check if data has been updated within the expected timeframe.
 
@@ -274,7 +274,7 @@ class ValidationQueries:
             logger.error(f"Error checking data freshness: {e}")
             raise
 
-    def get_season_summary(self, season: int) -> Dict[str, Any]:
+    def get_season_summary(self, season: int) -> dict[str, Any]:
         """
         Get summary statistics for a season.
 
