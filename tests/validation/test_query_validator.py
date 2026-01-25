@@ -8,9 +8,9 @@ Tests:
 - Orphaned records detection
 """
 
-import pytest
-from datetime import datetime, date, timedelta
+from datetime import date, datetime, timedelta
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -80,24 +80,22 @@ def sample_games(db_session, sample_teams):
             game_id=1001,
             home_team_id=1,
             away_team_id=2,
-            game_date=datetime.combine(target_date, datetime.min.time()),
+            date=datetime.combine(target_date, datetime.min.time()),
             season=2024,
-            home_team_score=110,
-            away_team_score=105,
+            home_score=110,
+            away_score=105,
             status="Finished",
-            is_completed=True,
             updated_at=datetime.utcnow(),
         ),
         GameRecord(
             game_id=1002,
             home_team_id=2,
             away_team_id=3,
-            game_date=datetime.combine(target_date, datetime.min.time()),
+            date=datetime.combine(target_date, datetime.min.time()),
             season=2024,
-            home_team_score=98,
-            away_team_score=102,
+            home_score=98,
+            away_score=102,
             status="Finished",
-            is_completed=True,
             updated_at=datetime.utcnow(),
         ),
     ]
@@ -152,9 +150,9 @@ class TestValidationQueries:
                 game_id=3001,
                 home_team_id=1,
                 away_team_id=2,
-                game_date=datetime.combine(date1, datetime.min.time()),
+                date=datetime.combine(date1, datetime.min.time()),
                 season=2024,
-                is_completed=True,
+                status="Finished",
                 updated_at=datetime.utcnow(),
             )
         )
@@ -163,9 +161,9 @@ class TestValidationQueries:
                 game_id=3002,
                 home_team_id=1,
                 away_team_id=3,
-                game_date=datetime.combine(date2, datetime.min.time()),
+                date=datetime.combine(date2, datetime.min.time()),
                 season=2024,
-                is_completed=True,
+                status="Finished",
                 updated_at=datetime.utcnow(),
             )
         )
@@ -252,9 +250,9 @@ class TestValidationQueries:
             game_id=4001,
             home_team_id=1,
             away_team_id=2,
-            game_date=old_time,
+            date=old_time.date(),
             season=2024,
-            is_completed=True,
+            status="Finished",
             updated_at=old_time,
         )
         db_session.add(game)
@@ -325,9 +323,9 @@ class TestQueryValidator:
                 game_id=5001,
                 home_team_id=1,
                 away_team_id=2,
-                game_date=datetime.combine(target_date, datetime.min.time()),
+                date=datetime.combine(target_date, datetime.min.time()),
                 season=2024,
-                is_completed=True,
+                status="Finished",
                 updated_at=datetime.utcnow(),
             )
         )
@@ -390,10 +388,11 @@ class TestQueryValidator:
         assert "game_count" in results["checks"]
         assert "data_freshness" in results["checks"]
         assert "orphaned_records" in results["checks"]
+        assert "data_completeness" in results["checks"]
 
         # Check summary
         assert results["summary"]["overall_status"] == "pass"
-        assert results["summary"]["passed"] == 4
+        assert results["summary"]["passed"] == 5  # includes data_completeness
         assert results["summary"]["failed"] == 0
 
     def test_run_all_checks_without_expected_games(self, db_session, sample_games):
@@ -405,7 +404,7 @@ class TestQueryValidator:
 
         # game_count check should not be included
         assert "game_count" not in results["checks"]
-        assert results["summary"]["total_checks"] == 3
+        assert results["summary"]["total_checks"] == 4  # includes data_completeness
 
     def test_get_daily_stats(self, db_session, sample_games):
         """Test getting daily statistics."""
@@ -446,9 +445,9 @@ class TestValidationQueriesEdgeCases:
                 game_id=6001,
                 home_team_id=1,
                 away_team_id=2,
-                game_date=datetime.combine(target_date, datetime.min.time()),
+                date=datetime.combine(target_date, datetime.min.time()),
                 season=2024,
-                is_completed=True,
+                status="Finished",
                 updated_at=datetime.utcnow(),
             )
         )
@@ -457,9 +456,9 @@ class TestValidationQueriesEdgeCases:
                 game_id=6002,  # Different game_id
                 home_team_id=1,
                 away_team_id=2,
-                game_date=datetime.combine(target_date, datetime.min.time()),
+                date=datetime.combine(target_date, datetime.min.time()),
                 season=2023,
-                is_completed=True,
+                status="Finished",
                 updated_at=datetime.utcnow(),
             )
         )
@@ -493,6 +492,7 @@ class TestDisabledChecksNotAffectingStatus:
             "game_count": {"enabled": True},
             "freshness": {"enabled": True},
             "orphaned_records": {"enabled": True},
+            "data_completeness": {"enabled": True},
         }
 
         results = validator.run_all_checks(
@@ -508,22 +508,25 @@ class TestDisabledChecksNotAffectingStatus:
         assert "game_count" in results["checks"]
         assert "data_freshness" in results["checks"]
         assert "orphaned_records" in results["checks"]
-        # Total should be 3 (not 4)
-        assert results["summary"]["total_checks"] == 3
+        assert "data_completeness" in results["checks"]
+        # Total should be 4 (not 5)
+        assert results["summary"]["total_checks"] == 4
 
     def test_disabled_check_does_not_affect_overall_status(self, db_session, sample_teams):
         """[HIGH FIX] Test that disabled check failures don't affect overall_status."""
         # Create a scenario where a check would fail if enabled
         target_date = date(2025, 1, 15)
 
-        # Add a game with recent update
+        # Add a game with recent update (include scores for data_completeness check)
         game = GameRecord(
             game_id=7001,
             home_team_id=1,
             away_team_id=2,
-            game_date=datetime.combine(target_date, datetime.min.time()),
+            date=datetime.combine(target_date, datetime.min.time()),
             season=2024,
-            is_completed=True,
+            status="Finished",
+            home_score=100,
+            away_score=95,
             updated_at=datetime.utcnow(),
         )
         db_session.add(game)
@@ -561,6 +564,7 @@ class TestDisabledChecksNotAffectingStatus:
             "game_count": {"enabled": False},
             "freshness": {"enabled": False},
             "orphaned_records": {"enabled": False},
+            "data_completeness": {"enabled": False},
         }
 
         results = validator.run_all_checks(
@@ -595,7 +599,8 @@ class TestDisabledChecksNotAffectingStatus:
         assert "game_count" in results["checks"]
         assert "data_freshness" in results["checks"]
         assert "orphaned_records" in results["checks"]
-        assert results["summary"]["total_checks"] == 4
+        assert "data_completeness" in results["checks"]
+        assert results["summary"]["total_checks"] == 5
 
 
 class TestDifferenceRateWithZeroExpected:
