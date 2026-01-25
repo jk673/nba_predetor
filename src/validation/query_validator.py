@@ -214,6 +214,38 @@ class QueryValidator:
             ),
         }
 
+    def check_data_completeness(self, target_date: date) -> dict[str, Any]:
+        """
+        Check for completed games with missing score data.
+
+        Args:
+            target_date: Date to check
+
+        Returns:
+            Dict with validation result:
+            {
+                "check_name": "data_completeness",
+                "incomplete_count": int,
+                "incomplete_games": List[Dict],
+                "status": "pass" | "fail",
+                "message": str
+            }
+        """
+        incomplete = self.queries.check_data_completeness(target_date)
+        count = len(incomplete)
+
+        return {
+            "check_name": "data_completeness",
+            "incomplete_count": count,
+            "incomplete_games": incomplete,
+            "status": "pass" if count == 0 else "fail",
+            "message": (
+                "All completed games have score data"
+                if count == 0
+                else f"Found {count} completed games with missing scores"
+            ),
+        }
+
     def get_daily_stats(self, target_date: date) -> dict[str, Any]:
         """
         Get detailed statistics for games on a specific date.
@@ -312,6 +344,12 @@ class QueryValidator:
             orphan_result = self.check_orphaned_records()
             results["checks"]["orphaned_records"] = orphan_result
             checks.append(orphan_result)
+
+        # Data completeness check (only if enabled)
+        if is_check_enabled("data_completeness"):
+            completeness_result = self.check_data_completeness(target_date)
+            results["checks"]["data_completeness"] = completeness_result
+            checks.append(completeness_result)
 
         # Daily stats (informational - always run)
         results["daily_stats"] = self.get_daily_stats(target_date)

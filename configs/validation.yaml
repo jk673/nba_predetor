@@ -56,6 +56,11 @@ checks:
     enabled: true
     description: "Check for games with invalid team references"
 
+  # Data completeness check
+  data_completeness:
+    enabled: true
+    description: "Check for completed games with missing score data"
+
 # Schedule settings (for cron/scheduler integration)
 schedule:
   # Run validation at 10:00 AM KST (1:00 AM UTC) daily

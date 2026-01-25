@@ -212,12 +212,14 @@ class ValidationQueries:
         """
         try:
             # Raw SQL for left join check
+            # Note: Join on teams.id (Integer PK), not teams.team_id (String external ID)
+            # games.home_team_id and games.away_team_id are Integer FKs to teams.id
             sql = text("""
                 SELECT g.game_id, g.home_team_id, g.away_team_id, g.date
                 FROM games g
-                LEFT JOIN teams ht ON g.home_team_id = ht.team_id
-                LEFT JOIN teams at ON g.away_team_id = at.team_id
-                WHERE ht.team_id IS NULL OR at.team_id IS NULL
+                LEFT JOIN teams ht ON g.home_team_id = ht.id
+                LEFT JOIN teams at ON g.away_team_id = at.id
+                WHERE ht.id IS NULL OR at.id IS NULL
             """)
 
             result = self.session.execute(sql)
@@ -306,4 +308,62 @@ class ValidationQueries:
 
         except SQLAlchemyError as e:
             logger.error(f"Error getting season summary: {e}")
+            raise
+
+    def check_data_completeness(self, target_date: date) -> list[dict[str, Any]]:
+        """
+        Check for completed games with missing score data.
+
+        Finds games that have a "finished" status but are missing
+        home_score or away_score values. These indicate data quality issues
+        where the game completed but scores weren't properly recorded.
+
+        Args:
+            target_date: Date to check for incomplete data
+
+        Returns:
+            List of dicts with incomplete game info:
+            [{"game_id": int, "date": date, "status": str,
+              "home_score": int|None, "away_score": int|None}, ...]
+        """
+        # Status values that indicate a completed game (case-insensitive)
+        COMPLETED_STATUSES = {
+            "finished",
+            "ft",
+            "final",
+            "after over time",
+            "aot",
+            "completed",
+            "ended",
+        }
+
+        try:
+            # Use ORM query for SQLite compatibility
+            # GameRecord.date is already a Date column, use func.date for datetime comparison
+            games = (
+                self.session.query(GameRecord)
+                .filter(func.date(GameRecord.date) == target_date)
+                .filter((GameRecord.home_score.is_(None)) | (GameRecord.away_score.is_(None)))
+                .all()
+            )
+
+            # Filter by completed status (case-insensitive)
+            incomplete = []
+            for game in games:
+                if game.status and game.status.lower() in COMPLETED_STATUSES:
+                    incomplete.append(
+                        {
+                            "game_id": game.game_id,
+                            "date": game.game_date,
+                            "status": game.status,
+                            "home_score": game.home_score,
+                            "away_score": game.away_score,
+                        }
+                    )
+
+            logger.debug(f"Found {len(incomplete)} completed games with missing scores")
+            return incomplete
+
+        except SQLAlchemyError as e:
+            logger.error(f"Error checking data completeness: {e}")
             raise

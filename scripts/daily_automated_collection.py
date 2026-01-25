@@ -72,7 +72,7 @@ from typing import Any, TypeVar
 import requests
 from dotenv import load_dotenv
 
-from scripts.collect_daily import DailyCollector
+from scripts.collect_daily import DailyCollector, fetch_expected_game_count
 from scripts.collect_standings import StandingsCollector
 from scripts.ingest.injuries import InjuryIngester
 from scripts.ingest.player_stats import PlayerStatsIngester
@@ -693,6 +693,18 @@ class DailyCollectionOrchestrator:
         self.logger.info("PHASE: validation")
         self.logger.info(f"Target date: {target_date}")
         self.logger.info("=" * 60)
+
+        # Auto-fetch expected_games if not provided (AC3 compliance)
+        if expected_games is None:
+            self.logger.info("expected_games not provided, fetching from API...")
+            self.rate_limiter.wait()  # Respect rate limit before API call
+            expected_games = fetch_expected_game_count(target_date)
+            if expected_games is not None:
+                self.logger.info(f"Auto-fetched expected_games: {expected_games}")
+            else:
+                self.logger.warning(
+                    "Could not fetch expected_games from API, game count check will be skipped"
+                )
 
         try:
             # Load validation config

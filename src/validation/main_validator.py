@@ -425,6 +425,20 @@ class MainValidator:
                     )
                 )
 
+        # Check data completeness (only if enabled in config)
+        if checks_config.get("data_completeness", {}).get("enabled", True):
+            completeness_check = checks.get("data_completeness", {})
+            incomplete_count = completeness_check.get("incomplete_count", 0)
+            if incomplete_count > 0:
+                alerts.append(
+                    Alert(
+                        severity="warning",
+                        title="Incomplete Game Data Found",
+                        message=f"Found {incomplete_count} completed games with missing scores",
+                        details=completeness_check,
+                    )
+                )
+
         return alerts
 
     def _log_summary(
