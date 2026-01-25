@@ -29,6 +29,7 @@ import pytest
 
 from scripts.collect_daily import (
     CollectionStats,
+    DailyCollector,
     is_game_finished,
     run_post_collection_validation,
     fetch_expected_game_count,
@@ -446,7 +447,7 @@ class TestT6CronSchedule:
         from datetime import datetime, timedelta, timezone
 
         # UTC midnight
-        utc_time = datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
+        utc_time = datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc)
 
         # Convert to KST (UTC+9)
         kst = timezone(timedelta(hours=9))
