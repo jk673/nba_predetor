@@ -161,3 +161,6 @@ StatPal API 관련 작업 시 아래 문서를 참조하세요:
 - **API 엔드포인트 상세**: `STATPAL_API/Features_Included/` 폴더
 
 > **Claude Code 지시**: StatPal API를 활용하는 코드 작성 시, 위 폴더의 마크다운 파일을 Read 도구로 읽어서 정확한 API 스펙(엔드포인트, 응답 구조, 에러 처리 등)을 확인하세요.
+
+## 현재 실행 계획
+- ./PLAN.md를 참고하세요
