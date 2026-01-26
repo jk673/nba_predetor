@@ -21,11 +21,11 @@ Usage:
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, List, Dict, Any
+from typing import Any
 
 from .alerts import (
-    AlertConfig,
     Alert,
+    AlertConfig,
     AlertSender,
     EmailAlertSender,
     SlackAlertSender,
@@ -50,7 +50,7 @@ class NotificationThresholds:
     stale_data_hours: int = 24
 
     @classmethod
-    def from_dict(cls, config: Dict[str, Any]) -> "NotificationThresholds":
+    def from_dict(cls, config: dict[str, Any]) -> "NotificationThresholds":
         """
         Create thresholds from dictionary.
 
@@ -104,7 +104,7 @@ class NotificationService:
     def __init__(
         self,
         config: AlertConfig,
-        thresholds: Optional[NotificationThresholds] = None,
+        thresholds: NotificationThresholds | None = None,
     ):
         """
         Initialize notification service.
@@ -115,7 +115,7 @@ class NotificationService:
         """
         self.config = config
         self.thresholds = thresholds or NotificationThresholds()
-        self.senders: List[AlertSender] = []
+        self.senders: list[AlertSender] = []
 
         # Initialize configured senders
         if config.enable_email:
@@ -130,7 +130,7 @@ class NotificationService:
             logger.warning("No notification channels configured")
 
     @classmethod
-    def from_config(cls, config: Dict[str, Any]) -> "NotificationService":
+    def from_config(cls, config: dict[str, Any]) -> "NotificationService":
         """
         Create NotificationService from configuration dictionary.
 
@@ -185,9 +185,9 @@ class NotificationService:
         title: str,
         message: str,
         severity: str = "warning",
-        details: Optional[Dict[str, Any]] = None,
-        report_summary: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, bool]:
+        details: dict[str, Any] | None = None,
+        report_summary: dict[str, Any] | None = None,
+    ) -> dict[str, bool]:
         """
         Send a single alert via all configured channels.
 
@@ -213,9 +213,9 @@ class NotificationService:
 
     def send_alerts(
         self,
-        alerts: List[Alert],
-        report_summary: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, bool]:
+        alerts: list[Alert],
+        report_summary: dict[str, Any] | None = None,
+    ) -> dict[str, bool]:
         """
         Send multiple alerts via all configured channels.
 
@@ -262,9 +262,9 @@ class NotificationService:
 
     def check_and_notify(
         self,
-        validation_results: Dict[str, Any],
-        checks_config: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        validation_results: dict[str, Any],
+        checks_config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """
         Check validation results against thresholds and send notifications if needed.
 
@@ -283,7 +283,7 @@ class NotificationService:
                 "send_results": Dict[str, bool]
             }
         """
-        alerts: List[Alert] = []
+        alerts: list[Alert] = []
         checks = validation_results.get("checks", {})
         checks_config = checks_config or {}
 

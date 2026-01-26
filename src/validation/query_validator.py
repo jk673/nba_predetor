@@ -12,7 +12,7 @@ Usage:
 """
 
 from datetime import date
-from typing import Optional, Dict, Any, List
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -42,8 +42,8 @@ class QueryValidator:
         self.queries = ValidationQueries(session)
 
     def check_duplicate_games(
-        self, target_date: Optional[date] = None, season: Optional[int] = None
-    ) -> Dict[str, Any]:
+        self, target_date: date | None = None, season: int | None = None
+    ) -> dict[str, Any]:
         """
         Check for duplicate game_id entries.
 
@@ -76,7 +76,7 @@ class QueryValidator:
             ),
         }
 
-    def check_game_count(self, target_date: date, expected_count: int) -> Dict[str, Any]:
+    def check_game_count(self, target_date: date, expected_count: int) -> dict[str, Any]:
         """
         Compare expected vs actual game counts.
 
@@ -136,7 +136,7 @@ class QueryValidator:
             "message": message,
         }
 
-    def check_data_freshness(self, max_age_hours: int = 24) -> Dict[str, Any]:
+    def check_data_freshness(self, max_age_hours: int = 24) -> dict[str, Any]:
         """
         Check if data has been updated within the expected timeframe.
 
@@ -185,7 +185,7 @@ class QueryValidator:
             "message": f"Data is fresh: last update {freshness['age_hours']} hours ago",
         }
 
-    def check_orphaned_records(self) -> Dict[str, Any]:
+    def check_orphaned_records(self) -> dict[str, Any]:
         """
         Check for games with missing team references.
 
@@ -214,7 +214,39 @@ class QueryValidator:
             ),
         }
 
-    def get_daily_stats(self, target_date: date) -> Dict[str, Any]:
+    def check_data_completeness(self, target_date: date) -> dict[str, Any]:
+        """
+        Check for completed games with missing score data.
+
+        Args:
+            target_date: Date to check
+
+        Returns:
+            Dict with validation result:
+            {
+                "check_name": "data_completeness",
+                "incomplete_count": int,
+                "incomplete_games": List[Dict],
+                "status": "pass" | "fail",
+                "message": str
+            }
+        """
+        incomplete = self.queries.check_data_completeness(target_date)
+        count = len(incomplete)
+
+        return {
+            "check_name": "data_completeness",
+            "incomplete_count": count,
+            "incomplete_games": incomplete,
+            "status": "pass" if count == 0 else "fail",
+            "message": (
+                "All completed games have score data"
+                if count == 0
+                else f"Found {count} completed games with missing scores"
+            ),
+        }
+
+    def get_daily_stats(self, target_date: date) -> dict[str, Any]:
         """
         Get detailed statistics for games on a specific date.
 
@@ -229,11 +261,11 @@ class QueryValidator:
     def run_all_checks(
         self,
         target_date: date,
-        expected_games: Optional[int] = None,
-        season: Optional[int] = None,
+        expected_games: int | None = None,
+        season: int | None = None,
         max_age_hours: int = 24,
-        checks_config: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        checks_config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """
         Run all validation checks and return combined results.
 
@@ -278,7 +310,7 @@ class QueryValidator:
             """Check if a validation check is enabled in config."""
             return checks_config.get(check_name, {}).get("enabled", True)
 
-        results: Dict[str, Any] = {
+        results: dict[str, Any] = {
             "validation_date": target_date.isoformat(),
             "timestamp": datetime.utcnow().isoformat(),
             "checks": {},
@@ -287,7 +319,7 @@ class QueryValidator:
         }
 
         # Run individual checks (only enabled ones)
-        checks: List[Dict[str, Any]] = []
+        checks: list[dict[str, Any]] = []
 
         # Duplicate check (only if enabled)
         if is_check_enabled("duplicate_games"):
@@ -312,6 +344,12 @@ class QueryValidator:
             orphan_result = self.check_orphaned_records()
             results["checks"]["orphaned_records"] = orphan_result
             checks.append(orphan_result)
+
+        # Data completeness check (only if enabled)
+        if is_check_enabled("data_completeness"):
+            completeness_result = self.check_data_completeness(target_date)
+            results["checks"]["data_completeness"] = completeness_result
+            checks.append(completeness_result)
 
         # Daily stats (informational - always run)
         results["daily_stats"] = self.get_daily_stats(target_date)

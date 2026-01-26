@@ -820,3 +820,254 @@ class TestErrorHandling:
 
             # Should initialize without error
             assert orchestrator.dry_run is True
+
+
+# ============================================================================
+# ValidationSummary Tests (NBA11-15)
+# ============================================================================
+
+
+class TestValidationSummary:
+    """Tests for ValidationSummary dataclass."""
+
+    def test_validation_summary_initialization(self):
+        """ValidationSummary should initialize with correct defaults."""
+        from scripts.daily_automated_collection import ValidationSummary
+
+        summary = ValidationSummary(
+            success=True,
+            overall_status="pass",
+        )
+
+        assert summary.success is True
+        assert summary.overall_status == "pass"
+        assert summary.checks_passed == 0
+        assert summary.checks_warned == 0
+        assert summary.checks_failed == 0
+        assert summary.total_checks == 0
+        assert summary.alerts_triggered == 0
+        assert summary.reports == {}
+        assert summary.error_message is None
+
+    def test_validation_summary_with_all_fields(self):
+        """ValidationSummary should store all provided fields."""
+        from scripts.daily_automated_collection import ValidationSummary
+
+        summary = ValidationSummary(
+            success=False,
+            overall_status="fail",
+            checks_passed=3,
+            checks_warned=1,
+            checks_failed=2,
+            total_checks=6,
+            alerts_triggered=2,
+            reports={"json": "/path/to/report.json"},
+            error_message="Some validation failed",
+        )
+
+        assert summary.success is False
+        assert summary.overall_status == "fail"
+        assert summary.checks_passed == 3
+        assert summary.checks_warned == 1
+        assert summary.checks_failed == 2
+        assert summary.total_checks == 6
+        assert summary.alerts_triggered == 2
+        assert summary.reports == {"json": "/path/to/report.json"}
+        assert summary.error_message == "Some validation failed"
+
+    def test_validation_summary_to_dict(self):
+        """ValidationSummary.to_dict should return serializable dict."""
+        from scripts.daily_automated_collection import ValidationSummary
+
+        summary = ValidationSummary(
+            success=True,
+            overall_status="pass",
+            checks_passed=5,
+            total_checks=5,
+        )
+
+        data = summary.to_dict()
+
+        assert isinstance(data, dict)
+        assert data["success"] is True
+        assert data["overall_status"] == "pass"
+        assert data["checks_passed"] == 5
+        assert data["total_checks"] == 5
+        assert "error_message" in data
+
+
+class TestValidationIntegration:
+    """Tests for validation integration in daily collection."""
+
+    @pytest.fixture
+    def mock_validation_config(self, tmp_path):
+        """Create mock validation config."""
+        config_file = tmp_path / "validation.yaml"
+        config_file.write_text("""
+report_dir: "reports/validation"
+thresholds:
+  duplicate_count_threshold: 0
+  game_count_diff_threshold: 10.0
+  stale_data_hours: 24
+alerts:
+  enable_email: false
+  enable_slack: false
+checks:
+  duplicate_games:
+    enabled: true
+  game_count:
+    enabled: true
+  freshness:
+    enabled: true
+    max_age_hours: 24
+  orphaned_records:
+    enabled: true
+""")
+        return config_file
+
+    def test_collection_summary_includes_validation(
+        self, mock_db_repository, mock_collectors, mock_sleep
+    ):
+        """CollectionSummary should include validation results."""
+        from scripts.daily_automated_collection import CollectionSummary, ValidationSummary
+
+        summary = CollectionSummary(start_time=datetime.now())
+        summary.validation = ValidationSummary(
+            success=True,
+            overall_status="pass",
+            checks_passed=4,
+            total_checks=4,
+        )
+
+        data = summary.to_dict()
+
+        assert "validation" in data
+        assert data["validation"]["success"] is True
+        assert data["validation"]["overall_status"] == "pass"
+
+    def test_run_validation_method_exists(self, mock_db_repository, mock_collectors, mock_sleep):
+        """Orchestrator should have run_validation method."""
+        with patch("scripts.daily_automated_collection.RateLimiter") as mock_rl:
+            mock_rl.return_value.wait.return_value = 0.0
+            mock_rl.return_value.call_count = 0
+            mock_rl.return_value.estimated_total_time.return_value = 0.0
+
+            orchestrator = DailyCollectionOrchestrator(
+                dry_run=True,
+                use_mock=True,
+            )
+
+            assert hasattr(orchestrator, "run_validation")
+            assert callable(orchestrator.run_validation)
+
+    def test_run_all_includes_validation_phase(
+        self, mock_db_repository, mock_collectors, mock_sleep
+    ):
+        """run_all should include validation phase."""
+        with patch("scripts.daily_automated_collection.RateLimiter") as mock_rl:
+            mock_rl.return_value.wait.return_value = 0.0
+            mock_rl.return_value.call_count = 0
+            mock_rl.return_value.estimated_total_time.return_value = 0.0
+
+            orchestrator = DailyCollectionOrchestrator(
+                dry_run=True,
+                use_mock=True,
+            )
+
+            # Mock run_validation to avoid actual execution
+            with patch.object(orchestrator, "run_validation") as mock_validate:
+                from scripts.daily_automated_collection import ValidationSummary
+
+                mock_validate.return_value = ValidationSummary(
+                    success=True,
+                    overall_status="pass",
+                    checks_passed=4,
+                    total_checks=4,
+                )
+
+                summary = orchestrator.run_all()
+
+                # run_validation should be called
+                mock_validate.assert_called_once()
+
+                # Summary should include validation
+                assert summary.validation is not None
+                assert summary.validation.success is True
+
+    def test_validation_failure_triggers_notification(
+        self, mock_db_repository, mock_collectors, mock_sleep
+    ):
+        """Validation failure should trigger failure notification."""
+        with patch("scripts.daily_automated_collection.RateLimiter") as mock_rl:
+            mock_rl.return_value.wait.return_value = 0.0
+            mock_rl.return_value.call_count = 0
+            mock_rl.return_value.estimated_total_time.return_value = 0.0
+
+            orchestrator = DailyCollectionOrchestrator(
+                dry_run=True,
+                use_mock=True,
+                notify_webhook="https://example.com/webhook",
+            )
+
+            # Mock run_validation to return failure
+            with patch.object(orchestrator, "run_validation") as mock_validate:
+                from scripts.daily_automated_collection import ValidationSummary
+
+                mock_validate.return_value = ValidationSummary(
+                    success=False,
+                    overall_status="fail",
+                    checks_failed=1,
+                    error_message="Duplicate games detected",
+                )
+
+                # Mock notification sending
+                with patch.object(orchestrator, "_send_failure_notification") as mock_notify:
+                    mock_notify.return_value = True
+
+                    orchestrator.run_all()
+
+                    # Notification should be triggered due to validation failure
+                    mock_notify.assert_called_once()
+
+    def test_phase_names_includes_validation(self):
+        """PHASE_NAMES should include validation phase."""
+        assert "validation" in DailyCollectionOrchestrator.PHASE_NAMES
+
+    def test_summary_log_includes_validation_info(
+        self, mock_db_repository, mock_collectors, mock_sleep
+    ):
+        """Summary log should include validation information."""
+        import io
+        import logging
+
+        from scripts.daily_automated_collection import CollectionSummary, ValidationSummary
+
+        summary = CollectionSummary(start_time=datetime.now())
+        summary.end_time = datetime.now()
+        summary.validation = ValidationSummary(
+            success=True,
+            overall_status="pass",
+            checks_passed=4,
+            checks_warned=0,
+            checks_failed=0,
+            total_checks=4,
+            alerts_triggered=0,
+            reports={"json": "/tmp/report.json"},
+        )
+
+        # Create a logger with StringIO handler to capture logs
+        logger = logging.getLogger("test_summary_log")
+        logger.setLevel(logging.INFO)
+        log_capture = io.StringIO()
+        handler = logging.StreamHandler(log_capture)
+        handler.setLevel(logging.INFO)
+        logger.addHandler(handler)
+
+        summary.log_summary(logger)
+
+        # Check that validation info is logged
+        log_output = log_capture.getvalue()
+        assert "Validation Results" in log_output or "PASS" in log_output
+
+        # Cleanup
+        logger.removeHandler(handler)

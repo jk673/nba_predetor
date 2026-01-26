@@ -9,10 +9,10 @@ Provides:
 
 import json
 import logging
-from dataclasses import dataclass, field, asdict
-from datetime import datetime, date
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -37,10 +37,10 @@ class ValidationResult:
     check_name: str
     status: str  # "pass", "warn", "fail"
     message: str
-    details: Optional[Dict[str, Any]] = None
+    details: dict[str, Any] | None = None
     timestamp: datetime = field(default_factory=datetime.utcnow)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
         data = asdict(self)
         data["timestamp"] = self.timestamp.isoformat()
@@ -61,10 +61,10 @@ class DailyReport:
 
     report_date: date
     generated_at: datetime
-    validation_results: List[ValidationResult]
-    summary: Dict[str, Any]
+    validation_results: list[ValidationResult]
+    summary: dict[str, Any]
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
         return {
             "report_date": self.report_date.isoformat(),
@@ -84,8 +84,8 @@ class ValidationReporter:
     def __init__(
         self,
         session: Session,
-        report_dir: Optional[Path] = None,
-        checks_config: Optional[Dict[str, Any]] = None,
+        report_dir: Path | None = None,
+        checks_config: dict[str, Any] | None = None,
     ):
         """
         Initialize reporter.
@@ -127,8 +127,8 @@ class ValidationReporter:
     def run_daily_validation(
         self,
         target_date: date,
-        expected_game_count: Optional[int] = None,
-        season: Optional[int] = None,
+        expected_game_count: int | None = None,
+        season: int | None = None,
     ) -> DailyReport:
         """
         Run all daily validation checks.
@@ -141,7 +141,7 @@ class ValidationReporter:
         Returns:
             DailyReport with all validation results
         """
-        results: List[ValidationResult] = []
+        results: list[ValidationResult] = []
         now = datetime.utcnow()
 
         # Check 1: Duplicate games
@@ -190,7 +190,7 @@ class ValidationReporter:
 
         return report
 
-    def _check_duplicates(self, target_date: date, season: Optional[int]) -> ValidationResult:
+    def _check_duplicates(self, target_date: date, season: int | None) -> ValidationResult:
         """Check for duplicate game_id entries."""
         duplicates = self.queries.find_duplicate_games(target_date, season)
         count = len(duplicates)
@@ -292,8 +292,8 @@ class ValidationReporter:
             )
 
     def _generate_summary(
-        self, results: List[ValidationResult], target_date: date
-    ) -> Dict[str, Any]:
+        self, results: list[ValidationResult], target_date: date
+    ) -> dict[str, Any]:
         """Generate summary from validation results."""
         total = len(results)
         passed = sum(1 for r in results if r.status == "pass")
@@ -317,7 +317,7 @@ class ValidationReporter:
             "overall_status": overall_status,
         }
 
-    def save_json_report(self, report: DailyReport, filename: Optional[str] = None) -> Path:
+    def save_json_report(self, report: DailyReport, filename: str | None = None) -> Path:
         """
         Save report as JSON file.
 
@@ -339,7 +339,7 @@ class ValidationReporter:
         logger.info(f"JSON report saved to {filepath}")
         return filepath
 
-    def save_html_report(self, report: DailyReport, filename: Optional[str] = None) -> Path:
+    def save_html_report(self, report: DailyReport, filename: str | None = None) -> Path:
         """
         Save report as HTML file.
 
@@ -363,7 +363,7 @@ class ValidationReporter:
         logger.info(f"HTML report saved to {filepath}")
         return filepath
 
-    def save_csv_report(self, report: DailyReport, filename: Optional[str] = None) -> Path:
+    def save_csv_report(self, report: DailyReport, filename: str | None = None) -> Path:
         """
         Save report as CSV file.
 

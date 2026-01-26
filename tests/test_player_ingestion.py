@@ -21,6 +21,8 @@ from scripts.ingest.players import (
     parse_player_data,
 )
 from src.db.repository import DatabaseRepository
+from src.nba_api_client import NbaApiClient
+from src.statpal.client import StatPalClient
 from src.teams import (
     get_team_abbreviations,
     get_team_name,
@@ -504,8 +506,152 @@ class TestPlayerRecordSchema:
         assert player.salary is None
 
 
+class TestApiResponseParsing:
+    """Tests for API response structure parsing: team.player[]."""
+
+    def test_fetch_roster_parses_team_player_structure(self):
+        """Test that _fetch_roster correctly parses team.player[] structure."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Simulated actual StatPal API response structure
+        team_player_response = {
+            "team": {
+                "player": [
+                    {
+                        "id": 100,
+                        "full_name": "LeBron James",
+                        "position": "SF",
+                        "age": 39,
+                    },
+                    {
+                        "id": 101,
+                        "full_name": "Anthony Davis",
+                        "position": "PF/C",
+                        "age": 31,
+                    },
+                    {
+                        "id": 102,
+                        "full_name": "D'Angelo Russell",
+                        "position": "PG",
+                        "age": 28,
+                    },
+                ]
+            }
+        }
+
+        with patch.object(ingester.client, "get_roster_by_abbr", return_value=team_player_response):
+            players = ingester._fetch_roster("lal")
+
+        assert len(players) == 3
+        assert players[0]["full_name"] == "LeBron James"
+        assert players[1]["full_name"] == "Anthony Davis"
+        assert players[2]["full_name"] == "D'Angelo Russell"
+
+    def test_fetch_roster_falls_back_to_players_key(self):
+        """Test backward compatibility with 'players' key."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Old format with 'players' key
+        fallback_response = {
+            "players": [
+                {"id": 200, "full_name": "Player 1", "position": "PG"},
+                {"id": 201, "full_name": "Player 2", "position": "SG"},
+            ]
+        }
+
+        with patch.object(ingester.client, "get_roster_by_abbr", return_value=fallback_response):
+            players = ingester._fetch_roster("bos")
+
+        assert len(players) == 2
+
+    def test_fetch_roster_falls_back_to_roster_key(self):
+        """Test backward compatibility with 'roster' key."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Old format with 'roster' key
+        fallback_response = {
+            "roster": [
+                {"id": 300, "full_name": "Player 3", "position": "SF"},
+            ]
+        }
+
+        with patch.object(ingester.client, "get_roster_by_abbr", return_value=fallback_response):
+            players = ingester._fetch_roster("gs")
+
+        assert len(players) == 1
+
+    def test_fetch_roster_team_player_takes_priority(self):
+        """Test that team.player[] structure takes priority over fallback keys."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Response with both structures - team.player[] should win
+        mixed_response = {
+            "team": {
+                "player": [
+                    {"id": 400, "full_name": "Primary Player", "position": "C"},
+                ]
+            },
+            "players": [
+                {"id": 401, "full_name": "Fallback Player", "position": "PG"},
+                {"id": 402, "full_name": "Fallback Player 2", "position": "SG"},
+            ],
+        }
+
+        with patch.object(ingester.client, "get_roster_by_abbr", return_value=mixed_response):
+            players = ingester._fetch_roster("chi")
+
+        # Should use team.player[] (1 player) not players (2 players)
+        assert len(players) == 1
+        assert players[0]["full_name"] == "Primary Player"
+
+    def test_fetch_roster_handles_empty_team_player(self):
+        """Test handling of empty team.player[] falls back to other keys."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Empty team.player[] should fall back
+        empty_team_response = {
+            "team": {
+                "player": []
+            },
+            "players": [
+                {"id": 500, "full_name": "Fallback Player", "position": "SF"},
+            ],
+        }
+
+        with patch.object(ingester.client, "get_roster_by_abbr", return_value=empty_team_response):
+            players = ingester._fetch_roster("mia")
+
+        # Should fall back to 'players' key since team.player is empty
+        assert len(players) == 1
+        assert players[0]["full_name"] == "Fallback Player"
+
+
 class TestEdgeCases:
-    """Edge case tests."""
 
     @pytest.fixture
     def repo(self):
@@ -554,3 +700,294 @@ class TestEdgeCases:
 
         current = repo.get_player_current_team(1, season)
         assert current.team_abbr == "bos"
+
+
+# =============================================================================
+# Tests for nba_api Source
+# =============================================================================
+
+
+def _create_nba_api_mock_roster(team_abbr: str, num_players: int = 15) -> list[dict]:
+    """
+    Create mock roster data matching nba_api response format.
+
+    Args:
+        team_abbr: Team abbreviation
+        num_players: Number of players to generate
+
+    Returns:
+        List of player dicts matching NbaApiClient.get_team_roster() format
+    """
+    positions = ["G", "G", "G", "G", "F", "F", "F", "F", "F", "C", "C", "G-F", "F-C", "G", "F"]
+    players = []
+
+    # Generate unique player IDs per team by using team abbreviation hash
+    team_offset = sum(ord(c) for c in team_abbr) * 100
+
+    for i in range(num_players):
+        player_id = team_offset + i
+        players.append({
+            "player_id": str(player_id),
+            "name": f"{team_abbr.upper()} Player {i + 1}",
+            "team_abbr": team_abbr.lower(),
+            "season": 2025,
+            "position": positions[i % len(positions)],
+            "age": 22 + (i % 15),
+            "jersey_number": i + 1,
+            "salary": None,  # nba_api doesn't provide salary
+        })
+
+    return players
+
+
+class TestNbaApiSource:
+    """Tests for nba_api data source in PlayerRosterIngester."""
+
+    def test_source_nba_api_creates_correct_client(self):
+        """Test that source='nba_api' creates NbaApiClient."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            source="nba_api",
+        )
+
+        assert isinstance(ingester.client, NbaApiClient)
+        assert ingester.source == "nba_api"
+
+    def test_source_statpal_creates_statpal_client(self):
+        """Test that source='statpal' creates StatPalClient."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            source="statpal",
+        )
+
+        assert isinstance(ingester.client, StatPalClient)
+        assert ingester.source == "statpal"
+
+    def test_source_default_is_statpal(self):
+        """Test that default source is 'statpal'."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+        )
+
+        assert isinstance(ingester.client, StatPalClient)
+        assert ingester.source == "statpal"
+
+    def test_nba_api_fetches_roster_for_team(self):
+        """Test that nba_api fetches roster correctly."""
+        mock_roster = _create_nba_api_mock_roster("bos", 15)
+
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            source="nba_api",
+        )
+
+        with patch.object(ingester.client, "get_team_roster", return_value=mock_roster):
+            players = ingester._fetch_roster("bos")
+
+        assert len(players) == 15
+        assert players[0]["name"] == "BOS Player 1"
+        assert players[0]["team_abbr"] == "bos"
+
+    def test_nba_api_roster_stores_in_database(self):
+        """Test that nba_api roster data is stored correctly."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+        mock_roster = _create_nba_api_mock_roster("bos", 10)
+
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=False,
+            interval_seconds=0,
+            source="nba_api",
+        )
+        ingester.repo = repo
+
+        with patch.object(ingester.client, "get_team_roster", return_value=mock_roster):
+            with patch(
+                "scripts.ingest.players.get_team_abbreviations", return_value=["bos"]
+            ):
+                stats = ingester.ingest_all()
+
+        assert stats.total_teams == 1
+        assert stats.total_players_fetched == 10
+        assert stats.total_errors == 0
+
+        # Verify in database
+        roster = repo.get_team_roster_by_abbr("bos", 2025)
+        assert len(roster) == 10
+
+    def test_nba_api_salary_always_none(self):
+        """Test that nba_api data has salary as None."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+        mock_roster = _create_nba_api_mock_roster("bos", 3)
+
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=False,
+            interval_seconds=0,
+            source="nba_api",
+        )
+        ingester.repo = repo
+
+        with patch.object(ingester.client, "get_team_roster", return_value=mock_roster):
+            with patch(
+                "scripts.ingest.players.get_team_abbreviations", return_value=["bos"]
+            ):
+                ingester.ingest_all()
+
+        roster = repo.get_team_roster_by_abbr("bos", 2025)
+        for player in roster:
+            assert player.salary is None
+
+    def test_nba_api_upsert_no_duplicates(self):
+        """Test that running twice doesn't create duplicates."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+        mock_roster = _create_nba_api_mock_roster("bos", 5)
+
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=False,
+            interval_seconds=0,
+            source="nba_api",
+        )
+        ingester.repo = repo
+
+        # First run
+        with patch.object(ingester.client, "get_team_roster", return_value=mock_roster):
+            with patch(
+                "scripts.ingest.players.get_team_abbreviations", return_value=["bos"]
+            ):
+                stats1 = ingester.ingest_all()
+
+        assert stats1.total_players_inserted == 5
+
+        # Reset stats for second run
+        ingester.stats = IngestionStats()
+
+        # Second run - should not insert new players
+        with patch.object(ingester.client, "get_team_roster", return_value=mock_roster):
+            with patch(
+                "scripts.ingest.players.get_team_abbreviations", return_value=["bos"]
+            ):
+                stats2 = ingester.ingest_all()
+
+        # No new inserts
+        assert stats2.total_players_inserted == 0
+
+        # Total players should still be 5
+        total_players = repo.count_players()
+        assert total_players == 5
+
+    def test_nba_api_dry_run_mode(self):
+        """Test that dry-run mode doesn't write to database."""
+        mock_roster = _create_nba_api_mock_roster("bos", 10)
+
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            source="nba_api",
+        )
+
+        with patch.object(ingester.client, "get_team_roster", return_value=mock_roster):
+            with patch(
+                "scripts.ingest.players.get_team_abbreviations", return_value=["bos"]
+            ):
+                stats = ingester.ingest_all()
+
+        # Should count as inserted in dry-run mode
+        assert stats.total_players_fetched == 10
+        assert stats.total_players_inserted == 10
+        assert stats.total_errors == 0
+
+        # But repo should be None (no DB operations)
+        assert ingester.repo is None
+
+    def test_nba_api_multiple_teams(self):
+        """Test fetching rosters for multiple teams."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=False,
+            interval_seconds=0,
+            source="nba_api",
+        )
+        ingester.repo = repo
+
+        def mock_get_roster(team_abbr, season=None):
+            return _create_nba_api_mock_roster(team_abbr, 10)
+
+        with patch.object(ingester.client, "get_team_roster", side_effect=mock_get_roster):
+            with patch(
+                "scripts.ingest.players.get_team_abbreviations",
+                return_value=["bos", "lal", "gsw"]
+            ):
+                stats = ingester.ingest_all()
+
+        assert stats.total_teams == 3
+        assert stats.total_players_fetched == 30  # 3 teams * 10 players
+
+        # Verify all teams have players
+        assert len(repo.get_team_roster_by_abbr("bos", 2025)) == 10
+        assert len(repo.get_team_roster_by_abbr("lal", 2025)) == 10
+        assert len(repo.get_team_roster_by_abbr("gsw", 2025)) == 10
+
+    def test_nba_api_handles_api_error(self):
+        """Test that API errors for one team don't stop other teams."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=False,
+            interval_seconds=0,
+            source="nba_api",
+        )
+        ingester.repo = repo
+
+        def mock_get_roster(team_abbr, season=None):
+            if team_abbr == "lal":
+                raise Exception("API Error")
+            return _create_nba_api_mock_roster(team_abbr, 10)
+
+        with patch.object(ingester.client, "get_team_roster", side_effect=mock_get_roster):
+            with patch(
+                "scripts.ingest.players.get_team_abbreviations",
+                return_value=["bos", "lal", "gsw"]
+            ):
+                stats = ingester.ingest_all()
+
+        # All 3 teams attempted
+        assert stats.total_teams == 3
+
+        # 2 teams succeeded (bos, gsw)
+        assert stats.total_players_fetched == 20
+
+        # 1 error (lal)
+        assert stats.total_errors == 1
+
+    def test_nba_api_player_data_parsing(self):
+        """Test that nba_api player data is parsed correctly by parse_player_data."""
+        # nba_api format: player_id as string, name field directly
+        nba_api_player = {
+            "player_id": "201939",
+            "name": "Stephen Curry",
+            "team_abbr": "gsw",
+            "season": 2025,
+            "position": "G",
+            "age": 37,
+            "jersey_number": 30,
+            "salary": None,
+        }
+
+        result = parse_player_data(nba_api_player)
+
+        assert result is not None
+        assert result["player_id"] == 201939
+        assert result["name"] == "Stephen Curry"
+        assert result["position"] == "G"
+        assert result["age"] == 37
+        assert result["salary"] is None

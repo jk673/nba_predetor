@@ -321,7 +321,7 @@ class SeasonBackfiller:
                     except ValueError:
                         continue
                 else:
-                    # Fallback: try date only
+                    # Try date-only formats as fallback
                     for fmt in ["%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y"]:
                         try:
                             game_date = datetime.strptime(date_str, fmt)
@@ -329,7 +329,7 @@ class SeasonBackfiller:
                         except ValueError:
                             continue
                     else:
-                        raise ValueError(f"Could not parse date: {date_str}")
+                        raise ValueError(f"No matching format for {date_str}")
             except ValueError as e:
                 logger.warning(f"Failed to parse date {date_str}: {e}")
                 return None

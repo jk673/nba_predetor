@@ -18,6 +18,7 @@ from .schema import (
     PlayerStatRecord,
     RosterHistoryRecord,
     StandingRecord,
+    TeamEloRecord,
     TeamRecord,
 )
 
@@ -681,6 +682,58 @@ class DatabaseRepository:
                 session.query(EloRatingRecord)
                 .filter_by(team_id=team_id, season=season)
                 .order_by(EloRatingRecord.calculated_at)
+                .all()
+            )
+
+    # ===== Team Elo (Current Ratings) =====
+    def get_current_team_elo(self, team_id: int, season: int) -> TeamEloRecord | None:
+        """Get current Elo rating for a team in a season from team_elo table."""
+        with self.get_session() as session:
+            return (
+                session.query(TeamEloRecord)
+                .filter_by(team_id=team_id, season=season)
+                .first()
+            )
+
+    def upsert_current_team_elo(
+        self, team_id: int, season: int, elo_rating: float
+    ) -> TeamEloRecord:
+        """Insert or update current Elo rating in team_elo table.
+
+        This is the primary method for updating a team's current Elo rating.
+        Unlike save_elo_rating (which appends to history), this updates the
+        single canonical rating for the team/season combination.
+        """
+        with self.get_session() as session:
+            existing = (
+                session.query(TeamEloRecord)
+                .filter_by(team_id=team_id, season=season)
+                .first()
+            )
+
+            if existing:
+                existing.elo_rating = elo_rating
+                existing.updated_at = datetime.utcnow()
+                session.commit()
+                session.refresh(existing)
+                return existing
+
+            record = TeamEloRecord(
+                team_id=team_id,
+                season=season,
+                elo_rating=elo_rating,
+            )
+            session.add(record)
+            session.commit()
+            session.refresh(record)
+            return record
+
+    def get_all_current_team_elos(self, season: int) -> list[TeamEloRecord]:
+        """Get all team Elo ratings for a season from team_elo table."""
+        with self.get_session() as session:
+            return (
+                session.query(TeamEloRecord)
+                .filter_by(season=season)
                 .all()
             )
 

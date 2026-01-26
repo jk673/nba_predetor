@@ -9,7 +9,7 @@ Acceptance Criteria Tests:
 """
 
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -24,6 +24,36 @@ from scripts.ingest.injuries import (
 from src.db.repository import DatabaseRepository
 from src.db.schema import InjuryRecord
 from src.teams import get_team_abbreviations
+
+
+def _create_nba_api_mock_injuries(team_abbr: str, num_injuries: int = 3) -> list[dict]:
+    """Create mock injury data in nbainjuries format.
+
+    Args:
+        team_abbr: Team abbreviation
+        num_injuries: Number of injuries to generate
+
+    Returns:
+        List of injury dicts in nbainjuries format
+    """
+    # Use team-specific offset for unique player names
+    team_offset = sum(ord(c) for c in team_abbr) * 10
+
+    injuries = []
+    statuses = ["Sidelined", "GTD", "Sidelined", "GTD"]
+    descriptions = ["Knee", "Ankle", "Back", "Rest"]
+
+    for i in range(num_injuries):
+        injuries.append({
+            "player_name": f"{team_abbr.upper()} Injured Player {i + 1}",
+            "team_abbr": team_abbr.lower(),
+            "status": statuses[i % len(statuses)],
+            "description": descriptions[i % len(descriptions)],
+            "injury_date": datetime.now(),
+            "player_id": None,  # nbainjuries doesn't provide player_id
+        })
+
+    return injuries
 
 
 class TestStatusNormalization:
@@ -696,8 +726,185 @@ class TestEdgeCases:
         assert repo.count_injuries(active_only=True) == 0
 
 
+class TestApiResponseParsing:
+    """Tests for API response structure parsing: team.report[]."""
+
+    def test_fetch_injuries_parses_team_report_structure(self):
+        """Test that _fetch_injuries correctly parses team.report[] structure."""
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Simulated actual StatPal API response structure
+        team_report_response = {
+            "team": {
+                "report": [
+                    {
+                        "player_id": 100,
+                        "player_name": "LeBron James",
+                        "status": "Out",
+                        "description": "Ankle sprain",
+                        "date": "2025-01-20",
+                    },
+                    {
+                        "player_id": 101,
+                        "player_name": "Anthony Davis",
+                        "status": "GTD",
+                        "description": "Knee soreness",
+                        "date": "2025-01-20",
+                    },
+                ]
+            }
+        }
+
+        with patch.object(
+            ingester.client, "get_injuries_by_abbr", return_value=team_report_response
+        ):
+            injuries = ingester._fetch_injuries("lal")
+
+        assert len(injuries) == 2
+        assert injuries[0]["player_name"] == "LeBron James"
+        assert injuries[1]["player_name"] == "Anthony Davis"
+
+    def test_fetch_injuries_falls_back_to_injuries_key(self):
+        """Test backward compatibility with 'injuries' key."""
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Old format with 'injuries' key
+        fallback_response = {
+            "injuries": [
+                {"player_id": 200, "player_name": "Player 1", "status": "Out"},
+                {"player_id": 201, "player_name": "Player 2", "status": "GTD"},
+            ]
+        }
+
+        with patch.object(ingester.client, "get_injuries_by_abbr", return_value=fallback_response):
+            injuries = ingester._fetch_injuries("bos")
+
+        assert len(injuries) == 2
+
+    def test_fetch_injuries_falls_back_to_players_key(self):
+        """Test backward compatibility with 'players' key."""
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Old format with 'players' key
+        fallback_response = {
+            "players": [
+                {"player_id": 300, "player_name": "Player 3", "status": "Questionable"},
+            ]
+        }
+
+        with patch.object(ingester.client, "get_injuries_by_abbr", return_value=fallback_response):
+            injuries = ingester._fetch_injuries("gs")
+
+        assert len(injuries) == 1
+
+    def test_fetch_injuries_team_report_takes_priority(self):
+        """Test that team.report[] structure takes priority over fallback keys."""
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Response with both structures - team.report[] should win
+        mixed_response = {
+            "team": {
+                "report": [
+                    {"player_id": 400, "player_name": "Primary Injury", "status": "Out"},
+                ]
+            },
+            "injuries": [
+                {"player_id": 401, "player_name": "Fallback Injury 1", "status": "GTD"},
+                {"player_id": 402, "player_name": "Fallback Injury 2", "status": "Out"},
+            ],
+        }
+
+        with patch.object(ingester.client, "get_injuries_by_abbr", return_value=mixed_response):
+            injuries = ingester._fetch_injuries("chi")
+
+        # Should use team.report[] (1 injury) not injuries (2 injuries)
+        assert len(injuries) == 1
+        assert injuries[0]["player_name"] == "Primary Injury"
+
+    def test_fetch_injuries_handles_empty_team_report(self):
+        """Test handling of empty team.report[] falls back to other keys."""
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Empty team.report[] should fall back
+        empty_team_response = {
+            "team": {
+                "report": []
+            },
+            "injuries": [
+                {"player_id": 500, "player_name": "Fallback Injury", "status": "Out"},
+            ],
+        }
+
+        with patch.object(ingester.client, "get_injuries_by_abbr", return_value=empty_team_response):
+            injuries = ingester._fetch_injuries("mia")
+
+        # Should fall back to 'injuries' key since team.report is empty
+        assert len(injuries) == 1
+        assert injuries[0]["player_name"] == "Fallback Injury"
+
+    def test_full_ingestion_with_team_report_structure(self):
+        """Integration test: full ingestion with team.report[] structure."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=False,
+            interval_seconds=0,
+            use_mock=False,
+        )
+        ingester.repo = repo
+
+        team_report_response = {
+            "team": {
+                "report": [
+                    {"player_id": 1, "player_name": "Injured Star", "status": "Out"},
+                    {"player_id": 2, "player_name": "Questionable Player", "status": "GTD"},
+                ]
+            }
+        }
+
+        with patch.object(
+            ingester.client, "get_injuries_by_abbr", return_value=team_report_response
+        ):
+            with patch("scripts.ingest.injuries.get_team_abbreviations", return_value=["bos"]):
+                stats = ingester.ingest_all()
+
+        assert stats.total_teams == 1
+        assert stats.total_injuries_fetched == 2
+        assert stats.total_injuries_inserted == 2
+        assert stats.total_errors == 0
+
+        # Verify in database
+        active = repo.get_active_injuries_by_team("bos")
+        assert len(active) == 2
+
+
 class TestInjuryRecordSchema:
-    """Tests for injury record schema fields."""
 
     @pytest.fixture
     def repo(self):
@@ -733,3 +940,298 @@ class TestInjuryRecordSchema:
             assert injury.detected_at == detected_time
             assert injury.active is True
             assert injury.resolved_at is None
+
+
+class TestNbaApiSource:
+    """Tests for nba_api injury source (nbainjuries package)."""
+
+    @pytest.fixture
+    def repo(self):
+        """Create repository with in-memory database."""
+        return DatabaseRepository("sqlite:///:memory:")
+
+    def test_nba_api_source_initializes_injury_client(self):
+        """Test that nba_api source initializes InjuryClient."""
+        with patch("scripts.ingest.injuries.InjuryClient") as MockInjuryClient:
+            ingester = InjuryIngester(
+                season=2025,
+                dry_run=True,
+                interval_seconds=0,
+                source="nba_api",
+            )
+
+            MockInjuryClient.assert_called_once()
+            assert ingester.injury_client is not None
+            assert ingester.client is None  # StatPalClient not initialized
+
+    def test_nba_api_source_fetches_injuries_for_team(self):
+        """Test that nba_api source fetches injuries for a team."""
+        mock_injuries = _create_nba_api_mock_injuries("bos", num_injuries=3)
+
+        with patch("scripts.ingest.injuries.InjuryClient") as MockInjuryClient:
+            mock_client = MagicMock()
+            mock_client.get_team_injuries.return_value = mock_injuries
+            MockInjuryClient.return_value = mock_client
+
+            ingester = InjuryIngester(
+                season=2025,
+                dry_run=True,
+                interval_seconds=0,
+                source="nba_api",
+            )
+
+            injuries = ingester._fetch_injuries("bos")
+
+            assert len(injuries) == 3
+            # nba_api source should generate player_id from name hash
+            for inj in injuries:
+                assert "player_id" in inj
+                assert inj["player_id"] is not None
+                assert isinstance(inj["player_id"], int)
+
+    def test_nba_api_source_generates_stable_player_ids(self):
+        """Test that player_id generation is deterministic."""
+        mock_injuries = _create_nba_api_mock_injuries("bos", num_injuries=2)
+
+        with patch("scripts.ingest.injuries.InjuryClient") as MockInjuryClient:
+            mock_client = MagicMock()
+            mock_client.get_team_injuries.return_value = mock_injuries
+            MockInjuryClient.return_value = mock_client
+
+            ingester = InjuryIngester(
+                season=2025,
+                dry_run=True,
+                interval_seconds=0,
+                source="nba_api",
+            )
+
+            injuries1 = ingester._fetch_injuries("bos")
+            injuries2 = ingester._fetch_injuries("bos")
+
+            # Same player name should generate same ID
+            for i in range(len(injuries1)):
+                assert injuries1[i]["player_id"] == injuries2[i]["player_id"]
+
+    def test_nba_api_source_full_ingestion_dry_run(self):
+        """Test full ingestion with nba_api source in dry-run mode."""
+        mock_injuries = {
+            "bos": _create_nba_api_mock_injuries("bos", num_injuries=3),
+            "lal": _create_nba_api_mock_injuries("lal", num_injuries=2),
+        }
+
+        def mock_get_team_injuries(team_abbr):
+            return mock_injuries.get(team_abbr, [])
+
+        with patch("scripts.ingest.injuries.InjuryClient") as MockInjuryClient:
+            mock_client = MagicMock()
+            mock_client.get_team_injuries.side_effect = mock_get_team_injuries
+            MockInjuryClient.return_value = mock_client
+
+            ingester = InjuryIngester(
+                season=2025,
+                dry_run=True,
+                interval_seconds=0,
+                source="nba_api",
+            )
+
+            with patch("scripts.ingest.injuries.get_team_abbreviations", return_value=["bos", "lal"]):
+                stats = ingester.ingest_all()
+
+            assert stats.total_teams == 2
+            assert stats.total_injuries_fetched == 5  # 3 + 2
+            assert stats.total_errors == 0
+
+    def test_nba_api_source_full_ingestion_with_database(self, repo):
+        """Test full ingestion with nba_api source and real database."""
+        mock_injuries = {
+            "bos": _create_nba_api_mock_injuries("bos", num_injuries=2),
+            "lal": _create_nba_api_mock_injuries("lal", num_injuries=1),
+        }
+
+        def mock_get_team_injuries(team_abbr):
+            return mock_injuries.get(team_abbr, [])
+
+        with patch("scripts.ingest.injuries.InjuryClient") as MockInjuryClient:
+            mock_client = MagicMock()
+            mock_client.get_team_injuries.side_effect = mock_get_team_injuries
+            MockInjuryClient.return_value = mock_client
+
+            ingester = InjuryIngester(
+                season=2025,
+                dry_run=False,
+                interval_seconds=0,
+                source="nba_api",
+            )
+            ingester.repo = repo
+
+            with patch("scripts.ingest.injuries.get_team_abbreviations", return_value=["bos", "lal"]):
+                stats = ingester.ingest_all()
+
+            assert stats.total_teams == 2
+            assert stats.total_injuries_inserted == 3  # 2 + 1
+
+            # Verify database
+            bos_injuries = repo.get_active_injuries_by_team("bos")
+            lal_injuries = repo.get_active_injuries_by_team("lal")
+            assert len(bos_injuries) == 2
+            assert len(lal_injuries) == 1
+
+    def test_nba_api_source_upsert_no_duplicates(self, repo):
+        """Test that running twice doesn't create duplicates."""
+        mock_injuries = _create_nba_api_mock_injuries("bos", num_injuries=2)
+
+        def mock_get_team_injuries(team_abbr):
+            return mock_injuries if team_abbr == "bos" else []
+
+        with patch("scripts.ingest.injuries.InjuryClient") as MockInjuryClient:
+            mock_client = MagicMock()
+            mock_client.get_team_injuries.side_effect = mock_get_team_injuries
+            MockInjuryClient.return_value = mock_client
+
+            # First run
+            ingester1 = InjuryIngester(
+                season=2025,
+                dry_run=False,
+                interval_seconds=0,
+                source="nba_api",
+            )
+            ingester1.repo = repo
+
+            with patch("scripts.ingest.injuries.get_team_abbreviations", return_value=["bos"]):
+                stats1 = ingester1.ingest_all()
+
+            assert stats1.total_injuries_inserted == 2
+
+            # Second run with same data - should update or no_change, not insert
+            ingester2 = InjuryIngester(
+                season=2025,
+                dry_run=False,
+                interval_seconds=0,
+                source="nba_api",
+            )
+            ingester2.repo = repo
+
+            with patch("scripts.ingest.injuries.get_team_abbreviations", return_value=["bos"]):
+                stats2 = ingester2.ingest_all()
+
+            # Same number of injuries, no new inserts
+            assert stats2.total_injuries_fetched == 2
+            assert stats2.total_injuries_inserted == 0
+            # Should be updated or no_change
+            assert stats2.total_injuries_updated + stats2.total_errors == 2 or \
+                   stats2.total_injuries_updated == 0  # no_change not tracked in stats
+
+            # Total in DB should still be 2
+            total_active = repo.count_injuries(active_only=True)
+            assert total_active == 2
+
+    def test_nba_api_source_handles_status_normalization(self, repo):
+        """Test that nba_api injuries have properly normalized status."""
+        mock_injuries = [
+            {
+                "player_name": "Test Player 1",
+                "team_abbr": "bos",
+                "status": "Sidelined",  # Already normalized by InjuryClient
+                "description": "Knee",
+                "injury_date": datetime.now(),
+                "player_id": None,
+            },
+            {
+                "player_name": "Test Player 2",
+                "team_abbr": "bos",
+                "status": "GTD",  # Already normalized by InjuryClient
+                "description": "Back",
+                "injury_date": datetime.now(),
+                "player_id": None,
+            },
+        ]
+
+        with patch("scripts.ingest.injuries.InjuryClient") as MockInjuryClient:
+            mock_client = MagicMock()
+            mock_client.get_team_injuries.return_value = mock_injuries
+            MockInjuryClient.return_value = mock_client
+
+            ingester = InjuryIngester(
+                season=2025,
+                dry_run=False,
+                interval_seconds=0,
+                source="nba_api",
+            )
+            ingester.repo = repo
+
+            with patch("scripts.ingest.injuries.get_team_abbreviations", return_value=["bos"]):
+                stats = ingester.ingest_all()
+
+            assert stats.total_injuries_inserted == 2
+
+            # Verify status values in database
+            injuries = repo.get_active_injuries_by_team("bos")
+            statuses = {i.status for i in injuries}
+            assert statuses == {"Sidelined", "GTD"}
+
+    def test_nba_api_source_recovery_detection(self, repo):
+        """Test that resolved injuries are detected when player recovers."""
+        # Pre-populate with an injury
+        repo.upsert_injury({
+            "player_id": 999999,
+            "player_name": "Previously Injured",
+            "team_abbr": "bos",
+            "status": "Sidelined",
+        })
+
+        # Mock returns different players (player 999999 recovered)
+        mock_injuries = _create_nba_api_mock_injuries("bos", num_injuries=1)
+
+        with patch("scripts.ingest.injuries.InjuryClient") as MockInjuryClient:
+            mock_client = MagicMock()
+            mock_client.get_team_injuries.return_value = mock_injuries
+            MockInjuryClient.return_value = mock_client
+
+            ingester = InjuryIngester(
+                season=2025,
+                dry_run=False,
+                interval_seconds=0,
+                source="nba_api",
+            )
+            ingester.repo = repo
+
+            with patch("scripts.ingest.injuries.get_team_abbreviations", return_value=["bos"]):
+                stats = ingester.ingest_all()
+
+            # Player 999999 should be resolved
+            assert stats.total_injuries_resolved >= 1
+
+            # Verify only 1 active injury (from mock)
+            active = repo.get_active_injuries_by_team("bos")
+            assert len(active) == 1
+            assert active[0].player_id != 999999
+
+    def test_nba_api_source_handles_empty_response(self, repo):
+        """Test handling of team with no injuries from nba_api."""
+        # Pre-populate with an injury
+        repo.upsert_injury({
+            "player_id": 123,
+            "player_name": "Was Injured",
+            "team_abbr": "bos",
+            "status": "Sidelined",
+        })
+
+        with patch("scripts.ingest.injuries.InjuryClient") as MockInjuryClient:
+            mock_client = MagicMock()
+            mock_client.get_team_injuries.return_value = []  # No injuries
+            MockInjuryClient.return_value = mock_client
+
+            ingester = InjuryIngester(
+                season=2025,
+                dry_run=False,
+                interval_seconds=0,
+                source="nba_api",
+            )
+            ingester.repo = repo
+
+            with patch("scripts.ingest.injuries.get_team_abbreviations", return_value=["bos"]):
+                stats = ingester.ingest_all()
+
+            # All injuries should be resolved
+            assert stats.total_injuries_resolved == 1
+            assert repo.count_injuries(active_only=True) == 0

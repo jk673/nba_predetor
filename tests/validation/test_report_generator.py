@@ -80,7 +80,6 @@ def sample_games(db_session, sample_teams):
             home_score=110,
             away_score=105,
             status="Finished",
-            updated_at=datetime.utcnow(),
         ),
         GameRecord(
             game_id=1002,
@@ -91,7 +90,6 @@ def sample_games(db_session, sample_teams):
             home_score=98,
             away_score=102,
             status="Finished",
-            updated_at=datetime.utcnow(),
         ),
     ]
     for game in games:
@@ -300,14 +298,14 @@ class TestValidationReporter:
         assert "Data Validation Report" in content
         assert "2025-01-15" in content
 
-    def test_report_content_includes_required_fields(self, db_session, sample_games, temp_report_dir):
+    def test_report_content_includes_required_fields(
+        self, db_session, sample_games, temp_report_dir
+    ):
         """[AC3] Test report includes all required fields."""
         reporter = ValidationReporter(db_session, report_dir=temp_report_dir)
         target_date = date(2025, 1, 15)
 
-        report = reporter.run_daily_validation(
-            target_date=target_date, expected_game_count=2
-        )
+        report = reporter.run_daily_validation(target_date=target_date, expected_game_count=2)
 
         # Required fields in report
         data = report.to_dict()
@@ -328,9 +326,7 @@ class TestValidationReporter:
         reporter = ValidationReporter(db_session, report_dir=temp_report_dir)
         target_date = date(2025, 1, 15)
 
-        report = reporter.run_daily_validation(
-            target_date=target_date, expected_game_count=2
-        )
+        report = reporter.run_daily_validation(target_date=target_date, expected_game_count=2)
 
         assert report.summary["overall_status"] == "pass"
 
@@ -346,18 +342,16 @@ class TestValidationReporter:
                 game_id=9001,
                 home_team_id=1,
                 away_team_id=2,
-                date=datetime.combine(target_date, datetime.min.time()),
+                date=target_date,
                 season=2024,
-                updated_at=datetime.utcnow(),
+                status="Finished",
             )
         )
         db_session.commit()
 
         reporter = ValidationReporter(db_session, report_dir=temp_report_dir)
         # Expect 5 games but only 1 exists - should fail
-        report = reporter.run_daily_validation(
-            target_date=target_date, expected_game_count=5
-        )
+        report = reporter.run_daily_validation(target_date=target_date, expected_game_count=5)
 
         assert report.summary["overall_status"] == "fail"
         assert report.summary["failed"] > 0
@@ -388,9 +382,7 @@ class TestValidationReporter:
         )
         target_date = date(2025, 1, 15)
 
-        report = reporter.run_daily_validation(
-            target_date=target_date, expected_game_count=2
-        )
+        report = reporter.run_daily_validation(target_date=target_date, expected_game_count=2)
 
         check_names = [r.check_name for r in report.validation_results]
 

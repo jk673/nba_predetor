@@ -6,9 +6,9 @@ with the requested file structure.
 """
 
 from .alerts import (
-    AlertManager,
-    AlertConfig,
     Alert,
+    AlertConfig,
+    AlertManager,
     AlertSender,
     EmailAlertSender,
     SlackAlertSender,

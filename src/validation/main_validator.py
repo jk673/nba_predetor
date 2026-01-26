@@ -21,20 +21,21 @@ import logging
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Any
 
 import yaml
 
 from src.db.repository import DatabaseRepository
-from .query_validator import QueryValidator
-from .reporter import ValidationReporter, DailyReport
-from .notification_service import NotificationService, NotificationThresholds
+
 from .alerts import AlertConfig
+from .notification_service import NotificationService, NotificationThresholds
+from .query_validator import QueryValidator
+from .reporter import DailyReport, ValidationReporter
 
 logger = logging.getLogger(__name__)
 
 
-def setup_logging(level: str = "INFO", log_format: Optional[str] = None) -> None:
+def setup_logging(level: str = "INFO", log_format: str | None = None) -> None:
     """
     Configure logging for the validator.
 
@@ -52,7 +53,7 @@ def setup_logging(level: str = "INFO", log_format: Optional[str] = None) -> None
     )
 
 
-def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
+def load_config(config_path: Path | None = None) -> dict[str, Any]:
     """
     Load configuration from YAML file.
 
@@ -66,7 +67,7 @@ def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
         config_path = Path("configs/validation.yaml")
 
     if config_path.exists():
-        with open(config_path, "r", encoding="utf-8") as f:
+        with open(config_path, encoding="utf-8") as f:
             config = yaml.safe_load(f) or {}
             logger.info(f"Loaded configuration from {config_path}")
             return config
@@ -75,7 +76,7 @@ def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
     return get_default_config()
 
 
-def get_default_config() -> Dict[str, Any]:
+def get_default_config() -> dict[str, Any]:
     """
     Get default configuration.
 
@@ -158,11 +159,11 @@ class MainValidator:
 
     def __init__(
         self,
-        config: Optional[Dict[str, Any]] = None,
-        target_date: Optional[date] = None,
-        expected_games: Optional[int] = None,
+        config: dict[str, Any] | None = None,
+        target_date: date | None = None,
+        expected_games: int | None = None,
         dry_run: bool = False,
-        database_url: Optional[str] = None,
+        database_url: str | None = None,
     ):
         """
         Initialize main validator.
@@ -210,7 +211,7 @@ class MainValidator:
         thresholds = NotificationThresholds.from_dict(thresholds_config)
         self.notification_service = NotificationService(alert_config, thresholds)
 
-    def run(self) -> Dict[str, Any]:
+    def run(self) -> dict[str, Any]:
         """
         Run complete validation process.
 
@@ -307,7 +308,7 @@ class MainValidator:
             season=season,
         )
 
-    def _process_notifications(self, query_results: Dict[str, Any]) -> Dict[str, Any]:
+    def _process_notifications(self, query_results: dict[str, Any]) -> dict[str, Any]:
         """
         Process notifications based on query results.
 
@@ -338,7 +339,7 @@ class MainValidator:
         )
 
     def _detect_alerts_only(
-        self, query_results: Dict[str, Any], checks_config: Dict[str, Any]
+        self, query_results: dict[str, Any], checks_config: dict[str, Any]
     ) -> list:
         """
         Detect alerts without sending notifications (for dry-run mode).
@@ -424,10 +425,24 @@ class MainValidator:
                     )
                 )
 
+        # Check data completeness (only if enabled in config)
+        if checks_config.get("data_completeness", {}).get("enabled", True):
+            completeness_check = checks.get("data_completeness", {})
+            incomplete_count = completeness_check.get("incomplete_count", 0)
+            if incomplete_count > 0:
+                alerts.append(
+                    Alert(
+                        severity="warning",
+                        title="Incomplete Game Data Found",
+                        message=f"Found {incomplete_count} completed games with missing scores",
+                        details=completeness_check,
+                    )
+                )
+
         return alerts
 
     def _log_summary(
-        self, query_results: Dict[str, Any], notification_result: Dict[str, Any]
+        self, query_results: dict[str, Any], notification_result: dict[str, Any]
     ) -> None:
         """Log validation summary."""
         summary = query_results["summary"]
@@ -458,12 +473,12 @@ class MainValidator:
 
 
 def run_validation(
-    target_date: Optional[date] = None,
-    expected_games: Optional[int] = None,
-    config_path: Optional[Path] = None,
+    target_date: date | None = None,
+    expected_games: int | None = None,
+    config_path: Path | None = None,
     dry_run: bool = False,
-    database_url: Optional[str] = None,
-) -> Dict[str, Any]:
+    database_url: str | None = None,
+) -> dict[str, Any]:
     """
     Convenience function to run validation.
 

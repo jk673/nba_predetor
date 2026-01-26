@@ -1,7 +1,7 @@
 # NBA Win Predictor — Claude Code Project Memory
 
 ## Skills
-- StatPal API: '.claude/skills/statpal-api/SKILL.md'
+- NBA API: '.claude/skills/nba-api/SKILL.md'
 
 ## Context / Goal
 - This repo builds an NBA win prediction system.
@@ -26,7 +26,8 @@
 - src/eval/           : evaluation + calibration + metrics
 - src/api/            : FastAPI (or similar) serving layer
 - scripts/            : runnable scripts (train, backfill, eval)
-- tests/              : pytest
+- tests/              : pytest (unit tests)
+- tests/integration/  : 통합 테스트 (데이터 파이프라인 검증)
 - data/               : local cache (ignored), raw/interim/processed
 - notebooks/          : exploration (avoid core logic here)
 - docs/               : design notes & decisions
@@ -59,6 +60,19 @@
 - 데이터 처리 로직 → 입출력 검증 테스트
 - 에러 핸들링 → 예외 케이스 테스트
 
+### Integration Tests (데이터 파이프라인 검증)
+- **PRD 참조**: `docs/PRD_DATA_PIPELINE_INTEGRATION_TEST.md`
+- **테스트 파일 위치**: `tests/integration/`
+- **영역별 테스트 파일**:
+
+| 파일 | 영역 | Jira 이슈 |
+|------|------|-----------|
+| `test_data_completeness.py` | 데이터 수집 완전성 | NBA11-230 |
+| `test_automation.py` | 자동화 파이프라인 | NBA11-231 |
+| `test_duplicate_handling.py` | 중복 데이터 처리 | NBA11-232 |
+| `test_missing_detection.py` | 누락 데이터 탐지 | NBA11-233 |
+| `test_data_quality.py` | 데이터 품질 | NBA11-234 |
+
 ### CI Enforcement
 - GitHub Actions에서 `src/` 코드 변경 시 `tests/` 변경이 없으면 **PR이 실패**한다.
 - 이 규칙은 Branch Protection으로 강제되므로, 테스트 없이는 merge 불가.
@@ -82,6 +96,15 @@
   - ruff check .
 - Tests:
   - pytest -q
+### Integration Tests
+- All:
+  - pytest tests/integration/ -v --tb=short
+- By area:
+  - pytest tests/integration/test_data_completeness.py -v
+  - pytest tests/integration/test_automation.py -v
+  - pytest tests/integration/test_duplicate_handling.py -v
+  - pytest tests/integration/test_missing_detection.py -v
+  - pytest tests/integration/test_data_quality.py -v
 ### Run
 - Train:
   - python -m scripts.train --config configs/default.yaml
@@ -157,6 +180,15 @@ src/validation/
 | `orphaned_records` | 유효하지 않은 team 참조 검출 |
 | `data_completeness` | 완료된 경기의 점수 데이터 누락 검출 |
 
+### 테스트 ID 매핑 (통합 테스트)
+| 영역 | Jira 이슈 | 테스트 ID | 하위 작업 |
+|------|-----------|----------|----------|
+| 데이터 수집 완전성 | NBA11-230 | A-1-x ~ A-3-x | NBA11-235, 236, 237 |
+| 자동화 파이프라인 | NBA11-231 | B-1-x ~ B-2-x | NBA11-238, 239 |
+| 중복 데이터 처리 | NBA11-232 | C-1-x ~ C-2-x | NBA11-240, 241 |
+| 누락 데이터 탐지 | NBA11-233 | D-1-x ~ D-2-x | NBA11-243, 244 |
+| 데이터 품질 | NBA11-234 | E-1-x ~ E-2-x | NBA11-245, 246 |
+
 ## Data & Modeling Guidelines
 - Ingestion:
   - cache raw API responses (json) under data/raw/ (gitignored)
@@ -178,50 +210,61 @@ When I ask you to implement something:
 5) Summarize changes + how to verify.
 
 ## Safety / Guardrails
-- Never run destructive commands (rm -rf, deleting data/) unless I explicitly ask.
 - If a command might take >10 minutes (large training), ask me before running it.
 - If you are unsure about project conventions, inspect existing files first and follow them.
 
 ## Handy References
 - See @README for project overview.
 - See @docs/ for design decisions and conventions.
+- See @docs/PRD_DATA_PIPELINE_INTEGRATION_TEST.md for integration test specs.
 
 ---
 
-## StatPal API Reference
+## NBA Data API Reference
 
-이 프로젝트는 **StatPal Sports Data API**를 사용하여 NBA 데이터를 수집합니다.
+이 프로젝트는 **nba_api** ([swar/nba_api](https://github.com/swar/nba_api))를 사용하여 NBA.com에서 데이터를 수집합니다.
 
 ### Quick Reference
-- **Base URL**: `https://statpal.io/api/v1/nba/`
-- **인증**: Query param `access_key` (UUID4 형식)
-- **환경변수**: `STATPAL_API_KEY`
+- **패키지**: `nba_api`
+- **설치**: `pip install nba_api`
+- **인증**: 불필요 (NBA.com 공개 API 사용)
 
-### 엔드포인트 요약
-| 기능 | Endpoint | 업데이트 주기 |
-|------|----------|--------------|
-| 라이브 스코어 | `/livescores` | 15초 |
-| 일별 경기 | `/daily/{d-7~d7}` | 12시간 |
-| 시즌 스케줄 | `/season-schedule` | 1시간 |
-| 순위 | `/standings` | 1시간 |
-| 로스터 | `/rosters/{team_abbr}` | 1시간 |
-| 팀 스탯 | `/team-stats/{team_abbr}` | 1시간 |
-| 부상 정보 | `/injuries/{team_abbr}` | 1시간 |
-| 프리게임 배당 | `/odds` | 30분 |
+### 주요 사용 엔드포인트
+| 기능 | 모듈 | 클래스 |
+|------|------|--------|
+| 경기 일정/결과 | `nba_api.stats.endpoints` | `LeagueGameLog`, `ScoreboardV2` |
+| 팀 정보 | `nba_api.stats.static` | `teams` |
+| 선수 정보 | `nba_api.stats.static` | `players` |
+| 팀 스탯 | `nba_api.stats.endpoints` | `TeamDashboardByGeneralSplits` |
+| 선수 스탯 | `nba_api.stats.endpoints` | `PlayerDashboardByGeneralSplits` |
+| 순위 | `nba_api.stats.endpoints` | `LeagueStandings` |
 
-### 팀 약어
+### 상세 사용법
+⚠️ **nba_api 사용과 관련된 상세 사항은 Skills 문서를 참조하세요:**
+
 ```
-atl bos cha chi cle dal den det gs hou ind lac lal mem mia mil min nj no ny okc orl phi phx por sa sac tor utah wsh
+.claude/skills/nba-api/SKILL.md
 ```
 
-### Rate Limits
-- Live 계열: 15초 간격 준수
-- 기타: 시간당 ~10회 이내
-- 429 에러 시 exponential backoff 적용
+Skills 문서에서 다루는 내용:
+- 엔드포인트별 상세 파라미터
+- Rate Limiting 및 딜레이 처리
+- 에러 핸들링 패턴
+- 코드 예시 및 Best Practices
+- 시즌/날짜 포맷 규칙
 
+### 주의사항
+- NBA.com API는 Rate Limiting이 있으므로 요청 간 적절한 딜레이 필요
+- 시즌 포맷: `"2024-25"` (문자열)
+- 일부 엔드포인트는 시즌 중에만 데이터 반환
+
+---
 
 ## 현재 실행 계획
-- ./PLAN.md를 참고하세요
+
 
 ## 현재 까지 구현된 아키텍처
 - ./docs/ARCHITECTURE.md를 참고하세요
+
+## Elo 초기화 정책
+- ./docs/elo-reset-policy.md를 참고하세요

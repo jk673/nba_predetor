@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Optional, List, Dict, Any
+from typing import Any
 
 import requests
 
@@ -56,7 +56,7 @@ class AlertConfig:
     enable_slack: bool = False
 
     # Email settings
-    email_recipients: List[str] = field(default_factory=list)
+    email_recipients: list[str] = field(default_factory=list)
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
@@ -67,7 +67,7 @@ class AlertConfig:
     slack_webhook_url: str = ""
 
     @classmethod
-    def from_dict(cls, config: Dict[str, Any]) -> "AlertConfig":
+    def from_dict(cls, config: dict[str, Any]) -> "AlertConfig":
         """Create config from dictionary."""
         return cls(
             duplicate_threshold=config.get("duplicate_threshold", 0),
@@ -122,10 +122,10 @@ class Alert:
     severity: str  # "warning", "critical"
     title: str
     message: str
-    details: Optional[Dict[str, Any]] = None
+    details: dict[str, Any] | None = None
     timestamp: datetime = field(default_factory=datetime.utcnow)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "severity": self.severity,
@@ -140,7 +140,7 @@ class AlertSender(ABC):
     """Abstract base class for alert senders."""
 
     @abstractmethod
-    def send(self, alerts: List[Alert], report_summary: Dict[str, Any]) -> bool:
+    def send(self, alerts: list[Alert], report_summary: dict[str, Any]) -> bool:
         """Send alerts. Returns True on success."""
         pass
 
@@ -151,7 +151,7 @@ class EmailAlertSender(AlertSender):
     def __init__(self, config: AlertConfig):
         self.config = config
 
-    def send(self, alerts: List[Alert], report_summary: Dict[str, Any]) -> bool:
+    def send(self, alerts: list[Alert], report_summary: dict[str, Any]) -> bool:
         """Send email alerts."""
         if not self.config.email_recipients:
             logger.warning("No email recipients configured")
@@ -188,7 +188,7 @@ class EmailAlertSender(AlertSender):
             logger.error(f"Failed to send email alert: {e}")
             return False
 
-    def _build_subject(self, alerts: List[Alert], report_summary: Dict[str, Any]) -> str:
+    def _build_subject(self, alerts: list[Alert], report_summary: dict[str, Any]) -> str:
         """Build email subject line."""
         critical_count = sum(1 for a in alerts if a.severity == "critical")
         warning_count = sum(1 for a in alerts if a.severity == "warning")
@@ -202,7 +202,7 @@ class EmailAlertSender(AlertSender):
         else:
             return f"NBA Data Validation Report - {date_str}"
 
-    def _build_text_body(self, alerts: List[Alert], report_summary: Dict[str, Any]) -> str:
+    def _build_text_body(self, alerts: list[Alert], report_summary: dict[str, Any]) -> str:
         """Build plain text email body."""
         lines = [
             "NBA Data Validation Report",
@@ -224,7 +224,7 @@ class EmailAlertSender(AlertSender):
 
         return "\n".join(lines)
 
-    def _build_html_body(self, alerts: List[Alert], report_summary: Dict[str, Any]) -> str:
+    def _build_html_body(self, alerts: list[Alert], report_summary: dict[str, Any]) -> str:
         """Build HTML email body."""
         alerts_html = ""
         for alert in alerts:
@@ -274,7 +274,7 @@ class SlackAlertSender(AlertSender):
     def __init__(self, config: AlertConfig):
         self.config = config
 
-    def send(self, alerts: List[Alert], report_summary: Dict[str, Any]) -> bool:
+    def send(self, alerts: list[Alert], report_summary: dict[str, Any]) -> bool:
         """Send Slack alerts."""
         if not self.config.slack_webhook_url:
             logger.warning("Slack webhook URL not configured")
@@ -296,7 +296,7 @@ class SlackAlertSender(AlertSender):
             logger.error(f"Failed to send Slack alert: {e}")
             return False
 
-    def _build_payload(self, alerts: List[Alert], report_summary: Dict[str, Any]) -> Dict[str, Any]:
+    def _build_payload(self, alerts: list[Alert], report_summary: dict[str, Any]) -> dict[str, Any]:
         """Build Slack message payload."""
         status = report_summary.get("overall_status", "unknown")
         emoji = {"pass": ":white_check_mark:", "warn": ":warning:", "fail": ":x:"}.get(
@@ -350,7 +350,7 @@ class AlertManager:
     and sends alerts via configured channels.
     """
 
-    def __init__(self, config: Optional[AlertConfig] = None):
+    def __init__(self, config: AlertConfig | None = None):
         """
         Initialize alert manager.
 
@@ -358,7 +358,7 @@ class AlertManager:
             config: AlertConfig instance (defaults to env-based config)
         """
         self.config = config or AlertConfig.from_env()
-        self.senders: List[AlertSender] = []
+        self.senders: list[AlertSender] = []
 
         if self.config.enable_email:
             self.senders.append(EmailAlertSender(self.config))
@@ -366,7 +366,7 @@ class AlertManager:
         if self.config.enable_slack:
             self.senders.append(SlackAlertSender(self.config))
 
-    def detect_anomalies(self, report: DailyReport) -> List[Alert]:
+    def detect_anomalies(self, report: DailyReport) -> list[Alert]:
         """
         Detect anomalies in validation report.
 
@@ -376,7 +376,7 @@ class AlertManager:
         Returns:
             List of Alert objects for detected issues
         """
-        alerts: List[Alert] = []
+        alerts: list[Alert] = []
 
         for result in report.validation_results:
             alert = self._check_result(result)
@@ -386,7 +386,7 @@ class AlertManager:
         logger.info(f"Detected {len(alerts)} anomalies")
         return alerts
 
-    def _check_result(self, result: ValidationResult) -> Optional[Alert]:
+    def _check_result(self, result: ValidationResult) -> Alert | None:
         """Check individual validation result against thresholds."""
         details = result.details or {}
 
@@ -441,7 +441,7 @@ class AlertManager:
 
         return None
 
-    def send_alerts(self, alerts: List[Alert], report: DailyReport) -> Dict[str, bool]:
+    def send_alerts(self, alerts: list[Alert], report: DailyReport) -> dict[str, bool]:
         """
         Send alerts via all configured channels.
 
@@ -472,7 +472,7 @@ class AlertManager:
 
         return results
 
-    def process_report(self, report: DailyReport, always_send: bool = False) -> Dict[str, Any]:
+    def process_report(self, report: DailyReport, always_send: bool = False) -> dict[str, Any]:
         """
         Process validation report: detect anomalies and send alerts.
 

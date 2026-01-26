@@ -72,7 +72,7 @@ from typing import Any, TypeVar
 import requests
 from dotenv import load_dotenv
 
-from scripts.collect_daily import DailyCollector
+from scripts.collect_daily import DailyCollector, fetch_expected_game_count
 from scripts.collect_standings import StandingsCollector
 from scripts.ingest.injuries import InjuryIngester
 from scripts.ingest.player_stats import PlayerStatsIngester
@@ -80,6 +80,8 @@ from scripts.ingest.players import PlayerRosterIngester
 from src.db.repository import DatabaseRepository
 from src.utils.rate_limiter import RateLimiter
 from src.utils.retry import retry_with_backoff
+from src.validation.main_validator import MainValidator
+from src.validation.main_validator import load_config as load_validation_config
 
 load_dotenv()
 
@@ -215,6 +217,35 @@ class PhaseResult:
 
 
 @dataclass
+class ValidationSummary:
+    """Summary of data validation run."""
+
+    success: bool
+    overall_status: str  # "pass", "warn", "fail"
+    checks_passed: int = 0
+    checks_warned: int = 0
+    checks_failed: int = 0
+    total_checks: int = 0
+    alerts_triggered: int = 0
+    reports: dict[str, str] = field(default_factory=dict)
+    error_message: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert to dictionary for JSON serialization."""
+        return {
+            "success": self.success,
+            "overall_status": self.overall_status,
+            "checks_passed": self.checks_passed,
+            "checks_warned": self.checks_warned,
+            "checks_failed": self.checks_failed,
+            "total_checks": self.total_checks,
+            "alerts_triggered": self.alerts_triggered,
+            "reports": self.reports,
+            "error_message": self.error_message,
+        }
+
+
+@dataclass
 class CollectionSummary:
     """Summary of the entire collection run."""
 
@@ -222,6 +253,7 @@ class CollectionSummary:
     end_time: datetime | None = None
     phase_results: list[PhaseResult] = field(default_factory=list)
     total_api_calls: int = 0
+    validation: ValidationSummary | None = None
 
     @property
     def duration_seconds(self) -> float:
@@ -247,7 +279,7 @@ class CollectionSummary:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
-        return {
+        result = {
             "start_time": self.start_time.isoformat(),
             "end_time": self.end_time.isoformat() if self.end_time else None,
             "duration_seconds": round(self.duration_seconds, 2),
@@ -258,6 +290,9 @@ class CollectionSummary:
             "total_api_calls": self.total_api_calls,
             "phases": [r.to_dict() for r in self.phase_results],
         }
+        if self.validation:
+            result["validation"] = self.validation.to_dict()
+        return result
 
     def log_summary(self, logger: logging.Logger) -> None:
         """Log a formatted summary."""
@@ -284,6 +319,27 @@ class CollectionSummary:
             logger.warning(f"Failed phases: {', '.join(self.failed_phases)}")
         else:
             logger.info("All phases completed successfully")
+
+        # Log validation summary if available
+        if self.validation:
+            logger.info("-" * 70)
+            logger.info("Validation Results:")
+            status_emoji = {
+                "pass": "PASS",
+                "warn": "WARN",
+                "fail": "FAIL",
+            }.get(self.validation.overall_status, "UNKNOWN")
+            logger.info(f"  Overall Status: [{status_emoji}]")
+            logger.info(
+                f"  Checks: {self.validation.checks_passed} passed, "
+                f"{self.validation.checks_warned} warned, "
+                f"{self.validation.checks_failed} failed"
+            )
+            if self.validation.alerts_triggered > 0:
+                logger.warning(f"  Alerts triggered: {self.validation.alerts_triggered}")
+            if self.validation.reports:
+                logger.info(f"  Reports: {', '.join(self.validation.reports.keys())}")
+
         logger.info("=" * 70)
         logger.info(f"STATS_JSON: {json.dumps(self.to_dict())}")
 
@@ -302,6 +358,7 @@ class DailyCollectionOrchestrator:
         "player_stats",
         "injuries",
         "rosters",
+        "validation",
     ]
 
     def __init__(
@@ -415,7 +472,7 @@ class DailyCollectionOrchestrator:
         """
         start_time = datetime.now()
         token = CURRENT_PHASE.set(phase_name)
-        self.logger.info(f"\n{'='*60}")
+        self.logger.info(f"\n{'=' * 60}")
         self.logger.info(f"PHASE: {phase_name}")
         self.logger.info(f"Started at: {start_time.isoformat()}")
         self.logger.info("=" * 60)
@@ -604,6 +661,94 @@ class DailyCollectionOrchestrator:
         # Each ingester manages its own rate limiting
         return ingester.ingest_all()
 
+    def run_validation(
+        self,
+        target_date: date | None = None,
+        expected_games: int | None = None,
+    ) -> ValidationSummary:
+        """
+        Execute data validation after collection.
+
+        This method runs the MainValidator to check data quality:
+        - Duplicate game_id detection
+        - Expected vs actual game count comparison
+        - Data freshness check
+        - Orphaned records detection
+
+        Args:
+            target_date: Date to validate (defaults to yesterday)
+            expected_games: Expected number of games (optional)
+
+        Returns:
+            ValidationSummary with validation results
+        """
+        from datetime import timedelta
+        from pathlib import Path
+
+        # Default to yesterday for validation
+        if target_date is None:
+            target_date = date.today() - timedelta(days=1)
+
+        self.logger.info(f"\n{'=' * 60}")
+        self.logger.info("PHASE: validation")
+        self.logger.info(f"Target date: {target_date}")
+        self.logger.info("=" * 60)
+
+        # Auto-fetch expected_games if not provided (AC3 compliance)
+        if expected_games is None:
+            self.logger.info("expected_games not provided, fetching from API...")
+            self.rate_limiter.wait()  # Respect rate limit before API call
+            expected_games = fetch_expected_game_count(target_date)
+            if expected_games is not None:
+                self.logger.info(f"Auto-fetched expected_games: {expected_games}")
+            else:
+                self.logger.warning(
+                    "Could not fetch expected_games from API, game count check will be skipped"
+                )
+
+        try:
+            # Load validation config
+            config_path = Path("configs/validation.yaml")
+            config = load_validation_config(config_path)
+
+            # Create and run validator
+            validator = MainValidator(
+                config=config,
+                target_date=target_date,
+                expected_games=expected_games,
+                dry_run=self.dry_run,
+            )
+
+            result = validator.run()
+
+            # Build ValidationSummary from result
+            if result.get("success", False):
+                checks = result.get("checks", {})
+                return ValidationSummary(
+                    success=True,
+                    overall_status=result.get("overall_status", "unknown"),
+                    checks_passed=checks.get("passed", 0),
+                    checks_warned=checks.get("warned", 0),
+                    checks_failed=checks.get("failed", 0),
+                    total_checks=checks.get("total_checks", 0),
+                    alerts_triggered=result.get("alerts", 0),
+                    reports=result.get("reports", {}),
+                )
+            else:
+                return ValidationSummary(
+                    success=False,
+                    overall_status="fail",
+                    error_message=result.get("error", "Unknown validation error"),
+                )
+
+        except Exception as e:
+            self.logger.error(f"Validation failed: {e}", exc_info=True)
+            return ValidationSummary(
+                success=False,
+                overall_status="fail",
+                error_message=str(e),
+            )
+
     def run_all(self) -> CollectionSummary:
         """
         Execute all collection phases sequentially.
@@ -670,12 +815,29 @@ class DailyCollectionOrchestrator:
         )
         self.summary.phase_results.append(result)
 
+        # Phase 6: Validation (NBA11-15)
+        # Run validation queries to check data quality after collection
+        self.logger.info("\n" + "=" * 70)
+        self.logger.info("STARTING DATA VALIDATION")
+        self.logger.info("=" * 70)
+
+        validation_summary = self.run_validation()
+        self.summary.validation = validation_summary
+
+        if validation_summary.success:
+            self.logger.info(f"Validation completed: {validation_summary.overall_status.upper()}")
+        else:
+            self.logger.error(f"Validation failed: {validation_summary.error_message}")
+
         # Finalize summary
         self.summary.end_time = datetime.now()
         self.summary.log_summary(self.logger)
 
-        # Send notification if there were failures
-        if not self.summary.all_phases_succeeded:
+        # Send notification if there were failures or validation issues
+        validation_failed = self.summary.validation and (
+            not self.summary.validation.success or self.summary.validation.overall_status == "fail"
+        )
+        if not self.summary.all_phases_succeeded or validation_failed:
             self._send_failure_notification()
 
         return self.summary
@@ -683,6 +845,8 @@ class DailyCollectionOrchestrator:
     def _send_failure_notification(self) -> bool:
         """
         Send failure notification via webhook.
+
+        Includes both collection phase failures and validation issues.
 
         Returns:
             True if notification sent, False otherwise
@@ -692,13 +856,27 @@ class DailyCollectionOrchestrator:
             return False
 
         try:
-            failed = ", ".join(self.summary.failed_phases)
+            failed = ", ".join(self.summary.failed_phases) if self.summary.failed_phases else "None"
+
+            # Build validation status message
+            validation_msg = ""
+            if self.summary.validation:
+                v = self.summary.validation
+                validation_msg = (
+                    f"\n*Validation Status:* {v.overall_status.upper()}\n"
+                    f"Checks: {v.checks_passed} passed, {v.checks_warned} warned, {v.checks_failed} failed\n"
+                    f"Alerts triggered: {v.alerts_triggered}"
+                )
+                if v.error_message:
+                    validation_msg += f"\nError: {v.error_message}"
+
             payload = {
                 "text": (
-                    f":warning: *NBA Daily Collection Completed with Failures*\n"
+                    f":warning: *NBA Daily Collection Completed with Issues*\n"
                     f"Failed phases: {failed}\n"
                     f"Total errors: {self.summary.total_errors}\n"
-                    f"Duration: {self.summary.duration_seconds / 60:.1f} minutes\n"
+                    f"Duration: {self.summary.duration_seconds / 60:.1f} minutes"
+                    f"{validation_msg}\n"
                     f"```\n{json.dumps(self.summary.to_dict(), indent=2)[:1500]}\n```"
                 ),
             }
@@ -810,7 +988,7 @@ Cron Setup:
             return 0
         else:
             logger.warning(
-                f"Daily collection completed with failures: " f"{', '.join(summary.failed_phases)}"
+                f"Daily collection completed with failures: {', '.join(summary.failed_phases)}"
             )
             return 1
 

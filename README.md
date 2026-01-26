@@ -1,346 +1,198 @@
-# NBA Predictor 🏀
+# NBA Predictor
 
-NBA win probability prediction system combining **Elo ratings (P0)** with **ML-based corrections** from injury data, roster strength, head-to-head matchups, rest advantages, and rolling statistics.
+NBA game win probability system that ingests StatPal data (plus optional nba_api/nbainjuries fallbacks) into a local database, computes Elo baselines, optionally applies ML corrections, and serves predictions via a CLI runner and Streamlit dashboard.
 
-## Architecture
+## Goals and pipeline
 
-The system follows a modular **Elo + ML correction** approach:
+1. Ingest games, standings, rosters, player stats, and injuries from StatPal (with optional nba_api/nbainjuries sources).
+2. Store data in SQLite (default) or another SQLAlchemy-supported database.
+3. Compute Elo ratings and base win probability (P0).
+4. Build matchup features (injury, roster power, head to head, rest, rolling stats).
+5. Optionally apply ML corrections when a trained model artifact is available.
+6. Persist predictions and surface them in the dashboard.
 
-1. **Elo Engine** calculates base win probability (P0) from team ratings
-2. **Feature Extractors** gather contextual data (injuries, roster, H2H, rest, form)
-3. **ML Models** apply corrections to P0 (Logistic Regression, LightGBM, XGBoost)
-4. **Residual Mode** predicts deviations from Elo baseline for better calibration
+## Current capabilities
 
-## Project Structure
+- StatPal API client with retry, backoff, and caching.
+- nba_api and nbainjuries clients for standings and injuries (optional).
+- Batch collection scripts (daily, backfill, standings, player stats, injuries).
+- SQLite schema plus Alembic migrations and DDL-based initializer.
+- Elo engine and feature extractors for H2H, rest, roster power, injuries, and rolling stats.
+- Prediction runner and Streamlit dashboard.
+- Data validation, reporting, and alerting pipeline (HTML/JSON reports, Slack/email alerts).
+
+Note on ML: the prediction runner expects a `src/models/predictor.py` module and a model artifact at `models/<type>_<mode>_model.pkl`. That module is not present in this repo yet, so Elo-only predictions are the default unless you supply those pieces.
+
+## Repository layout
 
 ```
-nba_predetor/
-├── src/
-│   ├── statpal/          # StatPal API client (retry, backoff, caching)
-│   │   ├── client.py     # API client with exponential backoff
-│   │   └── models.py     # Pydantic data models
-│   ├── db/               # Database layer (SQLAlchemy)
-│   │   ├── schema.py     # ORM models
-│   │   └── repository.py # Repository pattern for data access
-│   ├── elo/              # Elo rating system
-│   │   ├── calculator.py # Elo formulas
-│   │   └── engine.py     # Elo rating engine (P0 calculation)
-│   ├── features/         # Feature engineering
-│   │   ├── injury.py     # Injury impact features
-│   │   ├── roster.py     # Roster power features
-│   │   ├── h2h.py        # Head-to-head features
-│   │   ├── rest.py       # Rest/back-to-back features
-│   │   └── rolling.py    # Rolling stats features
-│   ├── models/           # ML models
-│   │   ├── trainer.py    # Model training
-│   │   ├── predictor.py  # Inference
-│   │   └── ensemble.py   # Ensemble predictions
-│   ├── predict/          # Prediction runner
-│   │   ├── __init__.py   # Tomorrow's game predictor
-│   │   └── __main__.py   # Entry point (python -m src.predict)
-│   └── eval/             # Evaluation metrics
-│       └── metrics.py    # Accuracy, log loss, Brier score, calibration
-├── dashboard/            # Streamlit dashboard
-│   └── app.py            # Interactive UI
-├── configs/              # Configuration files
-│   └── default.yaml      # Default settings
-├── tests/                # Test suite
-│   ├── test_imports.py
-│   ├── test_elo.py
-│   └── test_db.py
-├── .env.example          # Environment variables template
-├── pyproject.toml        # Project dependencies
-├── Makefile              # Common commands
-└── README.md             # This file
+src/
+  statpal/          StatPal API client and Pydantic models
+  nba_api_client/   nba_api + nbainjuries adapters (optional sources)
+  db/               SQLAlchemy schema, repository, DDL scripts, init helpers
+  elo/              Elo calculator and engine
+  features/         Feature extractors (injury, roster, H2H, rest, rolling)
+  predict/          Prediction runner (python -m src.predict)
+  eval/             Metrics utilities
+  utils/            Retry, rate limiting, hashing
+  validation/       Data quality checks, reports, alerting
+  teams.py          Team mapping helpers
+
+scripts/
+  backfill_schedule.py       Full season schedule ingest
+  backfill_elo.py            Elo backfill for historical games
+  collect_daily.py           Incremental daily game results ingest
+  collect_standings.py       Standings ingest
+  daily_automated_collection.py  End to end daily pipeline
+  ingest/                    Players, player stats, injuries ingest
+  init_elo.py                Seed Elo ratings for a season
+  validate_daily.py          Daily validation with reports and alerts
+  db/migrate.py              Alembic wrapper CLI
+
+dashboard/           Streamlit app
+configs/             YAML configs (model defaults, validation settings)
+alembic/             Migrations
+reports/             Validation reports (JSON/HTML)
+tests/               Pytest suite
+docs/                Architecture, schema, migrations, and references
+STATPAL_API.md       StatPal API reference
 ```
 
-## Installation
+## Setup
 
-### Prerequisites
+Python 3.12.3 is recommended (minimum 3.9 per `pyproject.toml`).
 
-- Python 3.9+
-- pip
-
-### Setup
-
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/jk673/nba_predetor.git
-   cd nba_predetor
-   ```
-
-2. **Install dependencies**
-   ```bash
-   make install
-   # or
-   pip install -e .
-   ```
-
-3. **Install development dependencies** (optional)
-   ```bash
-   make install-dev
-   # or
-   pip install -e ".[dev]"
-   ```
-
-4. **Configure environment**
-   ```bash
-   cp .env.example .env
-   # Edit .env and set STATPAL_ACCESS_KEY
-   ```
-
-## Usage
-
-### Running Predictions
-
-Predict tomorrow's games:
 ```bash
-python -m src.predict
-# or
-make run-predict
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e .[dev]
 ```
 
-The prediction pipeline:
-1. Fetches tomorrow's games from StatPal API
-2. Calculates Elo P0 for each matchup
-3. Extracts features (injury, roster, H2H, rest, rolling)
-4. Applies ML correction (if model trained)
-5. Saves predictions to database
+Optional extras:
 
-### Dashboard
-
-Launch the interactive Streamlit dashboard:
 ```bash
-streamlit run dashboard/app.py
-# or
-make run-dashboard
-```
-
-Features:
-- View predictions for upcoming games
-- Browse team Elo ratings
-- Track model performance metrics
-
-### Training Models
-
-```python
-from src.db.repository import DatabaseRepository
-from src.models.trainer import ModelTrainer
-import pandas as pd
-
-# Load training data (from database)
-db_repo = DatabaseRepository()
-# ... prepare features and labels ...
-
-# Train model
-trainer = ModelTrainer(model_type="lightgbm", use_residual=True)
-metrics = trainer.train(X, y, p0=elo_probs)
-trainer.save()
-
-print(f"Test accuracy: {metrics['test_accuracy']:.3f}")
-print(f"Test log loss: {metrics['test_logloss']:.3f}")
-```
-
-### Updating Elo Ratings
-
-```python
-from src.db.repository import DatabaseRepository
-from src.elo.engine import EloEngine
-
-db_repo = DatabaseRepository()
-elo_engine = EloEngine(db_repo=db_repo)
-
-# Update after a game
-new_home_elo, new_away_elo = elo_engine.update_ratings(
-    home_team_id=1,
-    away_team_id=2,
-    home_score=110,
-    away_score=105,
-    season=2024,
-    game_id=12345,
-)
+pip install -e .[dev,injuries]  # nbainjuries-based injury ingestion (requires Java 8+)
+pip install nba_api            # standings via nba_api (--source nba_api)
 ```
 
 ## Configuration
 
-### Environment Variables (.env)
+Create a `.env` file with the settings you need:
 
 ```bash
-# StatPal API
-STATPAL_ACCESS_KEY=your_api_key_here
+STATPAL_ACCESS_KEY=your_api_key
 STATPAL_BASE_URL=https://api.statpal.com
-
-# Database
 DATABASE_URL=sqlite:///./nba_predictor.db
-
-# Elo Settings
-ELO_K_FACTOR=20
-ELO_INITIAL_RATING=1500
-
-# Features
-USE_INJURY_FEATURES=true
-USE_ROSTER_FEATURES=true
-USE_H2H_FEATURES=true
-USE_REST_FEATURES=true
-USE_ROLLING_FEATURES=true
-
-# Model
-MODEL_TYPE=lightgbm  # logistic, lightgbm, xgboost
+SEASON=2024
+MODEL_TYPE=lightgbm
 USE_RESIDUAL_CORRECTION=true
-
-# Logging
-LOG_LEVEL=INFO
 ```
 
-### YAML Configuration (configs/default.yaml)
+Additional config files:
 
-See `configs/default.yaml` for detailed model hyperparameters and feature settings.
+- `configs/default.yaml` for Elo, feature, and model defaults.
+- `configs/validation.yaml` for validation thresholds and alerts.
 
-## Development
-
-### Running Tests
+Alert-related environment variables (used by validation alerts):
 
 ```bash
-make test
-# or
-pytest
+ALERT_ENABLE_SLACK=true
+ALERT_SLACK_WEBHOOK_URL=optional_webhook
+ALERT_ENABLE_EMAIL=false
+ALERT_EMAIL_RECIPIENTS=a@b.com,c@d.com
+ALERT_SMTP_HOST=smtp.example.com
+ALERT_SMTP_USER=alerts@example.com
+ALERT_SMTP_PASSWORD=secret
 ```
 
-### Code Quality
+## Data collection
+
+Backfill a full season schedule:
 
 ```bash
-# Format code
-make format
-
-# Run linting
-make lint
-
-# Type checking
-mypy src/
+python -m scripts.backfill_schedule --season 2024
 ```
 
-### Project Commands
+Incremental daily results:
 
 ```bash
-make help              # Show all available commands
-make install           # Install dependencies
-make test              # Run tests
-make lint              # Run linting
-make format            # Format code
-make clean             # Clean cache files
-make run-predict       # Run prediction
-make run-dashboard     # Run dashboard
+python -m scripts.collect_daily --days 7
 ```
 
-## API Structure
-
-### StatPal API Client
-
-```python
-from src.statpal import StatPalClient
-
-client = StatPalClient()
-
-# Get games
-games = client.get_games(date=datetime(2024, 1, 15))
-
-# Get team roster
-players = client.get_team_roster(team_id=1)
-
-# Get injured players
-injured = client.get_injured_players(team_id=1)
-```
-
-Features:
-- Automatic retry with exponential backoff
-- Response caching (configurable TTL)
-- Environment-based configuration
-
-### Database Repository
-
-```python
-from src.db import DatabaseRepository
-
-db = DatabaseRepository()
-
-# Teams
-team = db.get_team(team_id=1)
-all_teams = db.get_all_teams()
-
-# Games
-game = db.get_game(game_id=12345)
-team_games = db.get_team_games(team_id=1, season=2024)
-
-# Elo ratings
-latest_elo = db.get_latest_elo(team_id=1, season=2024)
-db.save_elo_rating(team_id=1, rating=1520.5, season=2024)
-
-# Predictions
-db.save_prediction(prediction_data)
-predictions = db.get_predictions_by_date(date)
-```
-
-## Model Types
-
-### Logistic Regression
-- Fast baseline model
-- Good for understanding feature importance
-- Less prone to overfitting
-
-### LightGBM (Default)
-- Gradient boosting decision trees
-- Fast training and inference
-- Handles non-linear relationships
-
-### XGBoost
-- Alternative gradient boosting
-- Robust performance
-- More hyperparameter control
-
-### Residual Mode
-
-When `use_residual=True`, models predict the **deviation from Elo P0**:
-- Target = Actual Outcome - Elo P0
-- Prediction = Elo P0 + ML Residual
-- Better calibration by anchoring to Elo baseline
-
-## Evaluation Metrics
-
-- **Accuracy**: Percentage of correct predictions
-- **Log Loss**: Probabilistic loss (lower is better)
-- **Brier Score**: Mean squared error of probabilities (lower is better)
-- **AUC-ROC**: Discriminative ability (higher is better)
-- **Calibration**: Do predicted probabilities match observed frequencies?
-
-## Module Entry Points
-
-All modules support `python -m` execution:
+Roster, stats, and injuries:
 
 ```bash
-# Prediction runner
+python -m scripts.ingest.players
+python -m scripts.ingest.player_stats
+python -m scripts.ingest.injuries
+```
+
+Standings:
+
+```bash
+python -m scripts.collect_standings
+python -m scripts.collect_standings --source nba_api
+```
+
+End to end daily pipeline (rate limited):
+
+```bash
+python -m scripts.daily_automated_collection
+```
+
+Elo initialization/backfill:
+
+```bash
+python -m scripts.init_elo --season 2024
+python -m scripts.backfill_elo --season 2024
+```
+
+## Validation and reporting
+
+Run daily validation checks:
+
+```bash
+python -m scripts.validate_daily --date 2025-01-15 --expected-games 10
+```
+
+Or use the main validator directly:
+
+```bash
+python -m src.validation.main_validator --config configs/validation.yaml
+```
+
+## Prediction and dashboard
+
+Run predictions for the next day (uses Elo P0, ML correction if available):
+
+```bash
 python -m src.predict
-
-# Custom training script (if created)
-python -m src.models.train
-
-# Evaluation script (if created)
-python -m src.eval
 ```
 
-## License
+Launch the dashboard:
 
-MIT License - see LICENSE file
+```bash
+streamlit run dashboard/app.py
+```
 
-## Contributing
+## Database migrations
 
-1. Fork the repository
-2. Create a feature branch
-3. Make changes with tests
-4. Run `make test` and `make lint`
-5. Submit a pull request
+```bash
+python -m scripts.db.migrate upgrade
+python -m scripts.db.migrate generate "Add new table"
+```
 
-## Acknowledgments
+## Tests and quality
 
-- StatPal API for NBA data
-- Elo rating system for chess adapted to basketball
-- LightGBM and XGBoost for gradient boosting implementations
+```bash
+ruff format .
+ruff check .
+pytest -q
+```
+
+## Docs
+
+- `STATPAL_API.md` for StatPal endpoint references.
+- `docs/ARCHITECTURE.md` for system overview.
+- `docs/schema/schema_design.md` for schema details.
+- `docs/migrations/README.md` for Alembic usage and migration workflows.

@@ -10,7 +10,7 @@ used throughout the codebase for roster ingestion and other team-related operati
 NBA_TEAM_ABBREVIATIONS: list[str] = [
     # Eastern Conference - Atlantic Division
     "bos",  # Boston Celtics
-    "bkn",  # Brooklyn Nets (also "nj" in some APIs)
+    "nj",  # Brooklyn Nets (StatPal API uses 'nj')
     "ny",  # New York Knicks
     "phi",  # Philadelphia 76ers
     "tor",  # Toronto Raptors
@@ -53,7 +53,7 @@ NBA_TEAM_ABBREVIATIONS_SET: frozenset[str] = frozenset(NBA_TEAM_ABBREVIATIONS)
 TEAM_FULL_NAMES = {
     "atl": "Atlanta Hawks",
     "bos": "Boston Celtics",
-    "bkn": "Brooklyn Nets",
+    "nj": "Brooklyn Nets",
     "cha": "Charlotte Hornets",
     "chi": "Chicago Bulls",
     "cle": "Cleveland Cavaliers",
