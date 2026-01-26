@@ -47,6 +47,7 @@ class TeamRecord(Base):
     home_games = relationship("GameRecord", foreign_keys="GameRecord.home_team_id")
     away_games = relationship("GameRecord", foreign_keys="GameRecord.away_team_id")
     players = relationship("PlayerRecord", back_populates="team")
+    elo_ratings = relationship("TeamEloRecord", back_populates="team")
 
     __table_args__ = (Index("ix_teams_team_id", "team_id"),)
 
@@ -341,4 +342,31 @@ class RosterHistoryRecord(Base):
         Index("ix_roster_history_team_id", "team_id"),
         Index("ix_roster_history_season", "season"),
         Index("ix_roster_history_player_season", "player_id", "season"),
+    )
+
+
+class TeamEloRecord(Base):
+    """Team Elo ratings table.
+
+    Stores the current Elo rating for each team per season.
+    Unlike elo_ratings table (which stores history), this table
+    maintains exactly one row per (team_id, season) combination.
+    """
+
+    __tablename__ = "team_elo"
+
+    id = Column(Integer, primary_key=True)
+    team_id = Column(Integer, ForeignKey("teams.id"), nullable=False)
+    season = Column(Integer, nullable=False)
+    elo_rating = Column(Float, nullable=False, default=1500.0)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    team = relationship("TeamRecord", back_populates="elo_ratings")
+
+    __table_args__ = (
+        UniqueConstraint("team_id", "season", name="uq_team_elo_team_season"),
+        Index("ix_team_elo_team_id", "team_id"),
+        Index("ix_team_elo_season", "season"),
+        Index("ix_team_elo_team_season", "team_id", "season", unique=True),
     )

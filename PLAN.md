@@ -7,10 +7,10 @@
 
 ## 📍 현재 작업
 
-**Jira Issue**: NBA11-16 - 팀 초기 Elo 세팅  
-**PRD**: `docs/prd/NBA11-16-elo-initialization.md`  
-**Status**: 🟡 진행 중  
-**Last Updated**: 2025-01-26
+**Jira Issue**: NBA11-16 - 팀 초기 Elo 세팅
+**PRD**: `PRD.md`
+**Status**: ✅ 완료
+**Last Updated**: 2026-01-26
 
 ---
 
@@ -26,50 +26,49 @@ NBA 30개 팀의 시즌별 Elo 레이팅을 저장하고 관리하는 시스템 
 
 ## 📋 Subtask 체크리스트
 
-### Phase 1: 데이터 레이어 ⬜
+### Phase 1: 데이터 레이어 ✅
 
-- [ ] **TASK-1**: TeamElo SQLAlchemy 모델 정의
-  - File: `src/db/models.py`
-  - 컬럼: id, team_id(FK), season, elo_rating, updated_at
+- [x] **TASK-1**: TeamElo SQLAlchemy 모델 정의
+  - File: `src/db/schema.py` - `TeamEloRecord` 클래스 추가
+  - 컬럼: id, team_id(FK), season(Integer), elo_rating, updated_at, created_at
   - Unique constraint: (team_id, season)
-  - Test: `tests/db/test_team_elo_model.py`
+  - Test: `tests/db/test_team_elo_model.py` ✅ (10 passed, 1 skipped)
 
-- [ ] **TASK-2**: Alembic 마이그레이션 생성
-  - Command: `alembic revision --autogenerate -m "add team_elo table"`
-  - Verify: `alembic upgrade head` → `alembic downgrade -1` → `alembic upgrade head`
+- [x] **TASK-2**: Alembic 마이그레이션 생성
+  - File: `alembic/versions/4b740f97ed1d_add_team_elo_table.py`
+  - Verify: upgrade/downgrade 테스트 완료 ✅
 
-### Phase 2: 핵심 로직 ⬜
+### Phase 2: 핵심 로직 ✅
 
-- [ ] **TASK-3**: EloInitializer 클래스 구현
-  - File: `src/elo/initializer.py` (NEW)
-  - Methods:
-    - `initialize_season(season: str, use_carryover: bool = True)`
-    - `calculate_carryover(prev_elo: float) -> float`
-    - `get_previous_season(current_season: str) -> str | None`
-  - Test: `tests/elo/test_initializer.py`
+- [x] **TASK-3**: EloInitializer 클래스 구현
+  - File: `src/elo/initializer.py` ✅
+  - Methods: initialize_season, calculate_carryover, get_previous_season, upsert_team_elo
+  - Test: `tests/elo/test_initializer.py` ✅ (17 passed)
 
-- [ ] **TASK-4**: carry-over 로직 상세 구현
-  - Formula: `new_elo = prev_elo * 0.75 + 1500 * 0.25`
-  - Edge cases: 전 시즌 데이터 없음 → 1500 폴백
-  - Test: 경계값 테스트 (1700, 1500, 1300)
+- [x] **TASK-4**: carry-over 로직 상세 구현
+  - Formula: `new_elo = prev_elo * 0.75 + 1500 * 0.25` ✅
+  - Edge cases: 전 시즌 데이터 없음 → 1500 폴백 ✅
+  - Test: 경계값 테스트 (1700→1650, 1500→1500, 1300→1350) ✅
 
-### Phase 3: CLI & 통합 ⬜
+### Phase 3: CLI & 통합 ✅
 
-- [ ] **TASK-5**: CLI 스크립트 작성
-  - File: `scripts/init_elo.py` (NEW)
-  - Options: `--season`, `--force-reset`, `--no-carryover`, `--dry-run`
-  - Test: `tests/scripts/test_init_elo_cli.py` (optional)
+- [x] **TASK-5**: CLI 스크립트 작성
+  - File: `scripts/init_elo.py` ✅
+  - Options: `--season`, `--force-reset`, `--no-carryover`, `--dry-run`, `--json-output`, `--verbose`
+  - Test: dry-run 동작 확인 완료 ✅
 
-- [ ] **TASK-6**: 기존 Elo 엔진과 통합
-  - File: `src/elo/engine.py` (확인 필요)
-  - 경기 결과 반영 시 team_elo 업데이트 연동
-  - Test: 통합 테스트
+- [x] **TASK-6**: 기존 Elo 엔진과 통합
+  - Files: `src/elo/engine.py`, `src/db/repository.py` ✅
+  - `get_team_rating()`: team_elo 테이블 우선 조회 ✅
+  - `update_ratings()`: team_elo + elo_ratings 모두 업데이트 ✅
+  - `reset_season_ratings()`: EloInitializer 통합 ✅
+  - Test: `tests/elo/test_engine_integration.py` ✅ (11 tests)
 
-### Phase 4: 문서화 ⬜
+### Phase 4: 문서화 ✅
 
-- [ ] **TASK-7**: 시즌 리셋 정책 문서화
-  - File: `docs/elo-reset-policy.md` (NEW)
-  - 내용: carry-over 공식, CLI 사용법, 자동화 고려사항
+- [x] **TASK-7**: 시즌 리셋 정책 문서화
+  - File: `docs/elo-reset-policy.md` ✅
+  - 내용: carry-over 공식, DB 구조, CLI 사용법, 프로그래매틱 사용, 자동화(GitHub Actions)
 
 ---
 
@@ -173,9 +172,15 @@ tests/conftest.py               # 기존 fixture 패턴 확인
 
 | Date | Action | Result |
 |------|--------|--------|
-| 2025-01-26 | PRD 작성 | ✅ `docs/prd/NBA11-16-elo-initialization.md` |
+| 2025-01-26 | PRD 작성 | ✅ `PRD.md` |
 | 2025-01-26 | PLAN.md 작성 | ✅ 현재 파일 |
-| | TASK-1 시작 | ⬜ 대기 중 |
+| 2026-01-26 | TASK-1: TeamElo 모델 정의 | ✅ `src/db/schema.py` |
+| 2026-01-26 | TASK-2: Alembic 마이그레이션 | ✅ `4b740f97ed1d_add_team_elo_table.py` |
+| 2026-01-26 | TASK-3: EloInitializer 클래스 | ✅ `src/elo/initializer.py` |
+| 2026-01-26 | TASK-4: carry-over 로직 | ✅ 테스트 완료 (17 passed) |
+| 2026-01-26 | TASK-5: CLI 스크립트 | ✅ `scripts/init_elo.py` |
+| 2026-01-26 | TASK-6: 엔진 통합 | ✅ `engine.py`, `repository.py` 수정 |
+| 2026-01-26 | TASK-7: 정책 문서화 | ✅ `docs/elo-reset-policy.md` |
 
 ---
 
@@ -183,7 +188,7 @@ tests/conftest.py               # 기존 fixture 패턴 확인
 
 - **Jira Issue**: NBA11-16
 - **Parent Epic**: NBA11-2 (Elo Baseline Engine)
-- **PRD**: `docs/prd/NBA11-16-elo-initialization.md`
+- **PRD**: `PRD.md`
 - **CLAUDE.md**: 프로젝트 컨벤션 및 규칙
 - **Architecture**: `docs/ARCHITECTURE.md`
 
@@ -194,7 +199,7 @@ tests/conftest.py               # 기존 fixture 패턴 확인
 새 세션을 시작했다면:
 
 1. **이 파일을 읽었습니까?** → 현재 작업 컨텍스트 파악
-2. **PRD를 읽었습니까?** → `docs/prd/NBA11-16-elo-initialization.md`
+2. **PRD를 읽었습니까?** → `PRD.md`
 3. **CLAUDE.md를 읽었습니까?** → 프로젝트 규칙 및 컨벤션
 4. **체크리스트에서 ⬜인 다음 TASK를 찾으세요**
 5. **해당 TASK 구현 후 이 파일의 체크리스트를 ✅로 업데이트하세요**
@@ -202,6 +207,6 @@ tests/conftest.py               # 기존 fixture 패턴 확인
 ```bash
 # 작업 시작 전 항상 실행
 cat PLAN.md
-cat docs/prd/NBA11-16-elo-initialization.md
+cat PRD.md
 cat CLAUDE.md
 ```

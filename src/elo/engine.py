@@ -13,6 +13,7 @@ from .calculator import (
     calculate_win_probability,
     margin_of_victory_multiplier,
 )
+from .initializer import EloInitializer
 
 load_dotenv()
 
@@ -62,6 +63,12 @@ class EloEngine:
         """
         Get current Elo rating for a team.
 
+        Priority order:
+        1. In-memory cache
+        2. team_elo table (current/canonical rating)
+        3. elo_ratings table (historical, latest record)
+        4. Default initial rating (1500)
+
         Args:
             team_id: Team ID
             season: Season year
@@ -75,9 +82,15 @@ class EloEngine:
         if cache_key in self._ratings_cache:
             return self._ratings_cache[cache_key]
 
-        # Query database
-        elo_record = self.db_repo.get_latest_elo(team_id, season)
+        # Check team_elo table (current rating) first
+        current_elo = self.db_repo.get_current_team_elo(team_id, season)
+        if current_elo:
+            rating = current_elo.elo_rating
+            self._ratings_cache[cache_key] = rating
+            return rating
 
+        # Fall back to elo_ratings table (history)
+        elo_record = self.db_repo.get_latest_elo(team_id, season)
         if elo_record:
             rating = elo_record.rating
         else:
@@ -170,9 +183,13 @@ class EloEngine:
         new_home_elo = calculate_elo_change(home_elo, home_actual, home_expected, k_factor)
         new_away_elo = calculate_elo_change(away_elo, away_actual, away_expected, k_factor)
 
-        # Save to database
+        # Save to elo_ratings table (history)
         self.db_repo.save_elo_rating(home_team_id, new_home_elo, season, game_id)
         self.db_repo.save_elo_rating(away_team_id, new_away_elo, season, game_id)
+
+        # Update team_elo table (current canonical rating)
+        self.db_repo.upsert_current_team_elo(home_team_id, season, new_home_elo)
+        self.db_repo.upsert_current_team_elo(away_team_id, season, new_away_elo)
 
         # Update cache
         self._ratings_cache[(home_team_id, season)] = new_home_elo
@@ -188,29 +205,56 @@ class EloEngine:
 
         return new_home_elo, new_away_elo
 
-    def reset_season_ratings(self, season: int, carry_over_pct: float = 0.75) -> None:
+    def reset_season_ratings(
+        self,
+        season: int,
+        carry_over_pct: float = 0.75,
+        force_reset: bool = False,
+    ) -> dict[int, float]:
         """
         Reset ratings for a new season with regression to mean.
+
+        Uses EloInitializer to initialize the team_elo table and also
+        creates entries in the elo_ratings history table.
 
         Args:
             season: New season year
             carry_over_pct: Percentage of previous rating to carry over (0.0-1.0)
+            force_reset: If True, overwrite existing ratings
+
+        Returns:
+            Dict mapping team_id to new rating
         """
-        # Get all teams
-        teams = self.db_repo.get_all_teams()
+        # Use EloInitializer for team_elo table
+        session = self.db_repo.get_session()
+        try:
+            initializer = EloInitializer(
+                session=session,
+                default_elo=self.initial_rating,
+                carryover_weight=carry_over_pct,
+            )
 
-        for team in teams:
-            prev_season = season - 1
-            prev_rating = self.get_team_rating(team.team_id, prev_season)
+            result = initializer.initialize_season(
+                season=season,
+                use_carryover=True,
+                force_reset=force_reset,
+            )
 
-            # Regress to mean
-            new_rating = self.initial_rating + (prev_rating - self.initial_rating) * carry_over_pct
+            # Also save to elo_ratings history table for compatibility
+            for team_id, rating in result.ratings.items():
+                self.db_repo.save_elo_rating(team_id, rating, season)
+                self._ratings_cache[(team_id, season)] = rating
 
-            # Save new season rating
-            self.db_repo.save_elo_rating(team.team_id, new_rating, season)
-            self._ratings_cache[(team.team_id, season)] = new_rating
+                logger.info(
+                    f"Reset team {team_id} for season {season}: rating = {rating:.1f}"
+                )
 
             logger.info(
-                f"Reset team {team.team_id} for season {season}: "
-                f"{prev_rating:.1f} -> {new_rating:.1f}"
+                f"Season {season} initialized: {result.teams_initialized} teams "
+                f"({result.teams_with_carryover} carryover, {result.teams_with_default} default)"
             )
+
+            return result.ratings
+
+        finally:
+            session.close()
