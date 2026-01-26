@@ -60,14 +60,14 @@ class ValidationQueries:
                 self.session.query(
                     GameRecord.game_id,
                     func.count(GameRecord.game_id).label("count"),
-                    func.min(GameRecord.game_date).label("game_date"),
+                    func.min(GameRecord.date).label("game_date"),
                 )
                 .group_by(GameRecord.game_id)
                 .having(func.count(GameRecord.game_id) > 1)
             )
 
             if target_date:
-                query = query.filter(func.date(GameRecord.game_date) == target_date)
+                query = query.filter(func.date(GameRecord.date) == target_date)
 
             if season:
                 query = query.filter(GameRecord.season == season)
@@ -98,7 +98,7 @@ class ValidationQueries:
         try:
             count = (
                 self.session.query(GameRecord)
-                .filter(func.date(GameRecord.game_date) == target_date)
+                .filter(func.date(GameRecord.date) == target_date)
                 .count()
             )
 
@@ -177,7 +177,7 @@ class ValidationQueries:
         try:
             games = (
                 self.session.query(GameRecord)
-                .filter(func.date(GameRecord.game_date) == target_date)
+                .filter(func.date(GameRecord.date) == target_date)
                 .all()
             )
 
@@ -213,11 +213,11 @@ class ValidationQueries:
         try:
             # Raw SQL for left join check
             sql = text("""
-                SELECT g.game_id, g.home_team_id, g.away_team_id, g.game_date
+                SELECT g.game_id, g.home_team_id, g.away_team_id, g.date
                 FROM games g
-                LEFT JOIN teams ht ON g.home_team_id = ht.team_id
-                LEFT JOIN teams at ON g.away_team_id = at.team_id
-                WHERE ht.team_id IS NULL OR at.team_id IS NULL
+                LEFT JOIN teams ht ON g.home_team_id = ht.id
+                LEFT JOIN teams at ON g.away_team_id = at.id
+                WHERE ht.id IS NULL OR at.id IS NULL
             """)
 
             result = self.session.execute(sql)
@@ -226,7 +226,7 @@ class ValidationQueries:
                     "game_id": row.game_id,
                     "home_team_id": row.home_team_id,
                     "away_team_id": row.away_team_id,
-                    "game_date": row.game_date,
+                    "game_date": row.date,
                 }
                 for row in result
             ]

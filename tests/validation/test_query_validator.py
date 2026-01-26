@@ -80,24 +80,22 @@ def sample_games(db_session, sample_teams):
             game_id=1001,
             home_team_id=1,
             away_team_id=2,
-            game_date=datetime.combine(target_date, datetime.min.time()),
+            date=datetime.combine(target_date, datetime.min.time()),
             season=2024,
-            home_team_score=110,
-            away_team_score=105,
+            home_score=110,
+            away_score=105,
             status="Finished",
-            is_completed=True,
             updated_at=datetime.utcnow(),
         ),
         GameRecord(
             game_id=1002,
             home_team_id=2,
             away_team_id=3,
-            game_date=datetime.combine(target_date, datetime.min.time()),
+            date=datetime.combine(target_date, datetime.min.time()),
             season=2024,
-            home_team_score=98,
-            away_team_score=102,
+            home_score=98,
+            away_score=102,
             status="Finished",
-            is_completed=True,
             updated_at=datetime.utcnow(),
         ),
     ]
@@ -152,9 +150,8 @@ class TestValidationQueries:
                 game_id=3001,
                 home_team_id=1,
                 away_team_id=2,
-                game_date=datetime.combine(date1, datetime.min.time()),
+                date=datetime.combine(date1, datetime.min.time()),
                 season=2024,
-                is_completed=True,
                 updated_at=datetime.utcnow(),
             )
         )
@@ -163,9 +160,8 @@ class TestValidationQueries:
                 game_id=3002,
                 home_team_id=1,
                 away_team_id=3,
-                game_date=datetime.combine(date2, datetime.min.time()),
+                date=datetime.combine(date2, datetime.min.time()),
                 season=2024,
-                is_completed=True,
                 updated_at=datetime.utcnow(),
             )
         )
@@ -252,9 +248,8 @@ class TestValidationQueries:
             game_id=4001,
             home_team_id=1,
             away_team_id=2,
-            game_date=old_time,
+            date=old_time,
             season=2024,
-            is_completed=True,
             updated_at=old_time,
         )
         db_session.add(game)
@@ -325,9 +320,8 @@ class TestQueryValidator:
                 game_id=5001,
                 home_team_id=1,
                 away_team_id=2,
-                game_date=datetime.combine(target_date, datetime.min.time()),
+                date=datetime.combine(target_date, datetime.min.time()),
                 season=2024,
-                is_completed=True,
                 updated_at=datetime.utcnow(),
             )
         )
@@ -446,9 +440,8 @@ class TestValidationQueriesEdgeCases:
                 game_id=6001,
                 home_team_id=1,
                 away_team_id=2,
-                game_date=datetime.combine(target_date, datetime.min.time()),
+                date=datetime.combine(target_date, datetime.min.time()),
                 season=2024,
-                is_completed=True,
                 updated_at=datetime.utcnow(),
             )
         )
@@ -457,9 +450,8 @@ class TestValidationQueriesEdgeCases:
                 game_id=6002,  # Different game_id
                 home_team_id=1,
                 away_team_id=2,
-                game_date=datetime.combine(target_date, datetime.min.time()),
+                date=datetime.combine(target_date, datetime.min.time()),
                 season=2023,
-                is_completed=True,
                 updated_at=datetime.utcnow(),
             )
         )
@@ -521,9 +513,8 @@ class TestDisabledChecksNotAffectingStatus:
             game_id=7001,
             home_team_id=1,
             away_team_id=2,
-            game_date=datetime.combine(target_date, datetime.min.time()),
+            date=datetime.combine(target_date, datetime.min.time()),
             season=2024,
-            is_completed=True,
             updated_at=datetime.utcnow(),
         )
         db_session.add(game)
