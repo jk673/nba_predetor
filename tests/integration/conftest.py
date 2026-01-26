@@ -131,15 +131,18 @@ def star_players() -> list[dict]:
     Returns a list of star players with their expected attributes.
     Used for A-3-5 star player data verification test.
 
+    Note: Some data sources store names with special characters (e.g., Dončić),
+    while others use ASCII (e.g., Doncic). The name_patterns list supports both.
+
     Returns:
         List of dicts with player name patterns for matching
     """
     return [
-        {"name_pattern": "%LeBron%", "min_ppg": 15.0},
-        {"name_pattern": "%Curry%", "min_ppg": 15.0},
-        {"name_pattern": "%Giannis%", "min_ppg": 20.0},
-        {"name_pattern": "%Doncic%", "min_ppg": 20.0},
-        {"name_pattern": "%Jokic%", "min_ppg": 20.0},
+        {"name": "LeBron James", "name_patterns": ["%LeBron%"], "min_ppg": 15.0},
+        {"name": "Stephen Curry", "name_patterns": ["%Curry%"], "min_ppg": 15.0},
+        {"name": "Giannis Antetokounmpo", "name_patterns": ["%Giannis%"], "min_ppg": 20.0},
+        {"name": "Luka Dončić", "name_patterns": ["%Dončić%", "%Doncic%"], "min_ppg": 20.0},
+        {"name": "Nikola Jokić", "name_patterns": ["%Jokić%", "%Jokic%"], "min_ppg": 20.0},
     ]
 
 

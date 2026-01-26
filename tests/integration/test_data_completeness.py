@@ -475,23 +475,28 @@ class TestPlayerStatsCompleteness:
         missing_stars = []
 
         for player in star_players:
-            # Search for player by name pattern
-            result = (
-                db_session.query(PlayerSeasonStatsRecord)
-                .filter(
-                    PlayerSeasonStatsRecord.season == current_season,
-                    PlayerSeasonStatsRecord.player_name.like(player["name_pattern"]),
+            # Search for player by any of the name patterns
+            # (supports both ASCII and accented versions)
+            result = None
+            for pattern in player["name_patterns"]:
+                result = (
+                    db_session.query(PlayerSeasonStatsRecord)
+                    .filter(
+                        PlayerSeasonStatsRecord.season == current_season,
+                        PlayerSeasonStatsRecord.player_name.like(pattern),
+                    )
+                    .first()
                 )
-                .first()
-            )
+                if result is not None:
+                    break
 
             if result is None:
-                missing_stars.append(player["name_pattern"])
+                missing_stars.append(player["name"])
             elif result.ppg is not None and result.ppg < player["min_ppg"]:
                 # This is a soft check - star players should have reasonable PPG
                 pytest.warns(
                     UserWarning,
-                    match=f"{player['name_pattern']} has unusually low PPG: {result.ppg}",
+                    match=f"{player['name']} has unusually low PPG: {result.ppg}",
                 )
 
         assert len(missing_stars) == 0, (
