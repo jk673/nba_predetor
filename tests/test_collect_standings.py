@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from scripts.collect_standings import (
+    API_TEAM_ID_TO_ABBR,
     EXPECTED_TEAM_COUNT,
     CollectionStats,
     StandingsCollector,
@@ -27,6 +28,9 @@ from scripts.collect_standings import (
     parse_streak,
 )
 from src.db.repository import DatabaseRepository
+
+# Real StatPal API team IDs for testing (subset)
+SAMPLE_API_IDS = list(API_TEAM_ID_TO_ABBR.keys())[:30]
 
 
 # Sample API response data for testing
@@ -64,16 +68,19 @@ def create_sample_team(
 
 
 def create_30_teams_response() -> dict:
-    """Create a mock API response with 30 teams."""
+    """Create a mock API response with 30 teams using real StatPal API IDs."""
     teams = []
     east_divisions = ["Atlantic", "Central", "Southeast"]
     west_divisions = ["Northwest", "Pacific", "Southwest"]
+
+    # Use real API IDs from the mapping
+    api_ids = list(API_TEAM_ID_TO_ABBR.keys())
 
     # 15 Eastern Conference teams
     for i in range(15):
         teams.append(
             create_sample_team(
-                team_id=i + 1,
+                team_id=api_ids[i],
                 name=f"East Team {i + 1}",
                 conference="East",
                 division=east_divisions[i % 3],
@@ -87,7 +94,7 @@ def create_30_teams_response() -> dict:
     for i in range(15):
         teams.append(
             create_sample_team(
-                team_id=i + 16,
+                team_id=api_ids[i + 15],
                 name=f"West Team {i + 1}",
                 conference="West",
                 division=west_divisions[i % 3],
@@ -100,14 +107,26 @@ def create_30_teams_response() -> dict:
     return {"standings": teams}
 
 
+def populate_test_teams(repo: DatabaseRepository) -> None:
+    """Pre-populate teams table with teams matching API_TEAM_ID_TO_ABBR mapping."""
+    for api_id, abbr in API_TEAM_ID_TO_ABBR.items():
+        repo.upsert_team({
+            "team_id": abbr,  # Use abbreviation as team_id
+            "name": f"Team {abbr.upper()}",
+            "abbreviation": abbr.upper(),
+        })
+
+
 class TestT1ThirtyTeamsStored:
     """[T1] 30개 팀의 현재 순위, 승/패, 홈/원정 기록이 standings 테이블에 30행으로 저장된다."""
 
     @pytest.fixture
     def collector_with_db(self):
-        """Create collector with in-memory database."""
+        """Create collector with in-memory database and pre-populated teams."""
         collector = StandingsCollector(dry_run=False)
         collector.repo = DatabaseRepository("sqlite:///:memory:")
+        # Pre-populate teams to enable team_id resolution
+        populate_test_teams(collector.repo)
         return collector
 
     def test_30_teams_fetched(self, collector_with_db):
@@ -191,9 +210,10 @@ class TestT2ConferenceDivisionInfo:
 
     @pytest.fixture
     def collector_with_db(self):
-        """Create collector with in-memory database."""
+        """Create collector with in-memory database and pre-populated teams."""
         collector = StandingsCollector(dry_run=False)
         collector.repo = DatabaseRepository("sqlite:///:memory:")
+        populate_test_teams(collector.repo)
         return collector
 
     def test_conference_stored(self, collector_with_db):
@@ -260,9 +280,10 @@ class TestT3FormIndicators:
 
     @pytest.fixture
     def collector_with_db(self):
-        """Create collector with in-memory database."""
+        """Create collector with in-memory database and pre-populated teams."""
         collector = StandingsCollector(dry_run=False)
         collector.repo = DatabaseRepository("sqlite:///:memory:")
+        populate_test_teams(collector.repo)
         return collector
 
     def test_last_10_stored(self, collector_with_db):
@@ -517,9 +538,10 @@ class TestT6UpsertNoDuplicates:
 
     @pytest.fixture
     def collector_with_db(self):
-        """Create collector with in-memory database."""
+        """Create collector with in-memory database and pre-populated teams."""
         collector = StandingsCollector(dry_run=False)
         collector.repo = DatabaseRepository("sqlite:///:memory:")
+        populate_test_teams(collector.repo)
         return collector
 
     def test_same_day_no_duplicates(self, collector_with_db):
@@ -593,12 +615,18 @@ class TestT6UpsertNoDuplicates:
         initial_response["standings"][0]["home"] = "5-2"
         initial_response["standings"][0]["away"] = "5-3"
 
+        # Get the first API ID and its corresponding internal team ID
+        first_api_id = list(API_TEAM_ID_TO_ABBR.keys())[0]
+        first_abbr = API_TEAM_ID_TO_ABBR[first_api_id]
+        first_team = collector_with_db.repo.get_team_by_abbreviation(first_abbr)
+        first_team_id = first_team.id
+
         with patch.object(collector_with_db.client, "get_standings", return_value=initial_response):
             collector_with_db.collect()
 
         # Get initial record
         initial_standing = collector_with_db.repo.get_team_standing(
-            team_id=1,
+            team_id=first_team_id,
             season=collector_with_db.season,
             snapshot_date=collector_with_db.snapshot_date,
         )
@@ -620,7 +648,7 @@ class TestT6UpsertNoDuplicates:
 
         # Verify updated
         updated_standing = collector_with_db.repo.get_team_standing(
-            team_id=1,
+            team_id=first_team_id,
             season=collector_with_db.season,
             snapshot_date=collector_with_db.snapshot_date,
         )
@@ -729,7 +757,12 @@ class TestNestedApiResponseParsing:
 
     def test_extract_teams_uses_won_lost_fields(self):
         """Test that 'won' and 'lost' field names are supported."""
-        collector = StandingsCollector(dry_run=True)
+        collector = StandingsCollector(dry_run=False)
+        collector.repo = DatabaseRepository("sqlite:///:memory:")
+        populate_test_teams(collector.repo)
+
+        # Use real API ID for Boston Celtics
+        boston_api_id = 2566  # BOS in API_TEAM_ID_TO_ABBR
 
         response = {
             "standings": {
@@ -742,7 +775,7 @@ class TestNestedApiResponseParsing:
                                     "name": "Atlantic",
                                     "team": [
                                         {
-                                            "team_id": 1,
+                                            "team_id": boston_api_id,
                                             "name": "Boston Celtics",
                                             "won": 35,  # Using "won" instead of "wins"
                                             "lost": 10,  # Using "lost" instead of "losses"
@@ -784,10 +817,14 @@ class TestNestedApiResponseParsing:
 
     def test_full_collection_with_nested_structure(self):
         """Integration test: collection with nested API structure."""
-        collector = StandingsCollector(dry_run=True)
+        collector = StandingsCollector(dry_run=False)
+        collector.repo = DatabaseRepository("sqlite:///:memory:")
+        populate_test_teams(collector.repo)
 
-        # Simplified nested response with all 30 teams would be too long
-        # Test with a subset
+        # Use real API IDs for the test
+        api_ids = list(API_TEAM_ID_TO_ABBR.keys())[:5]
+
+        # Simplified nested response with 5 teams
         nested_response = {
             "standings": {
                 "tournament": {
@@ -799,17 +836,17 @@ class TestNestedApiResponseParsing:
                                     "name": "Atlantic",
                                     "team": [
                                         {
-                                            "team_id": i,
-                                            "name": f"East Team {i}",
+                                            "team_id": api_ids[i],
+                                            "name": f"East Team {i + 1}",
                                             "won": 30 - i,
                                             "lost": 10 + i,
                                             "home": "15-5",
                                             "away": "15-5",
                                             "last_10": "7-3",
                                             "streak": "W3",
-                                            "gb": "-" if i == 1 else str(i),
+                                            "gb": "-" if i == 0 else str(i),
                                         }
-                                        for i in range(1, 6)
+                                        for i in range(5)
                                     ],
                                 },
                             ],

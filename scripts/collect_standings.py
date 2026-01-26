@@ -70,6 +70,41 @@ VALID_DIVISIONS = {
     "West": frozenset({"Northwest", "Pacific", "Southwest"}),
 }
 
+# Mapping from StatPal API team_id to team abbreviation
+# This is needed because the standings API doesn't return team abbreviation
+API_TEAM_ID_TO_ABBR = {
+    2565: "lal",   # Los Angeles Lakers
+    2566: "bos",   # Boston Celtics
+    2620: "phx",   # Phoenix Suns
+    2626: "orl",   # Orlando Magic
+    2670: "lac",   # Los Angeles Clippers
+    2676: "gs",    # Golden State Warriors
+    2679: "utah",  # Utah Jazz
+    2681: "atl",   # Atlanta Hawks
+    2682: "cle",   # Cleveland Cavaliers
+    2683: "mil",   # Milwaukee Bucks
+    2684: "cha",   # Charlotte Hornets
+    2685: "chi",   # Chicago Bulls
+    2688: "dal",   # Dallas Mavericks
+    2689: "sa",    # San Antonio Spurs
+    2692: "hou",   # Houston Rockets
+    2693: "no",    # New Orleans Pelicans
+    2696: "mia",   # Miami Heat
+    2701: "min",   # Minnesota Timberwolves
+    2702: "det",   # Detroit Pistons
+    2704: "okc",   # Oklahoma City Thunder
+    2705: "mem",   # Memphis Grizzlies
+    2707: "phi",   # Philadelphia 76ers
+    2711: "tor",   # Toronto Raptors
+    2712: "ny",    # New York Knicks
+    2717: "wsh",   # Washington Wizards
+    2718: "ind",   # Indiana Pacers
+    2724: "sac",   # Sacramento Kings
+    2727: "den",   # Denver Nuggets
+    3049: "por",   # Portland Trail Blazers
+    9554: "nj",    # Brooklyn Nets
+}
+
 
 @dataclass
 class CollectionStats:
@@ -314,6 +349,34 @@ class StandingsCollector:
         self.snapshot_date = date.today()
         self.season = get_current_season()
 
+        # Cache for team abbreviation -> internal id mapping
+        self._team_id_cache: dict[str, int] = {}
+
+    def _resolve_team_id(self, abbreviation: str) -> int | None:
+        """
+        Resolve team abbreviation to internal database team ID.
+
+        Args:
+            abbreviation: Team abbreviation (e.g., 'bos', 'lal')
+
+        Returns:
+            Internal team ID (teams.id) or None if not found
+        """
+        abbr_lower = abbreviation.lower().strip()
+
+        # Check cache first
+        if abbr_lower in self._team_id_cache:
+            return self._team_id_cache[abbr_lower]
+
+        # Look up in database
+        if self.repo:
+            team = self.repo.get_team_by_abbreviation(abbr_lower)
+            if team:
+                self._team_id_cache[abbr_lower] = team.id
+                return team.id
+
+        return None
+
     def _validate_team_data(self, team_data: dict) -> list[str]:
         """
         Validate team standing data.
@@ -358,9 +421,30 @@ class StandingsCollector:
             # Extract team identification
             team_api_id = team.get("team_id") or team.get("id")
             team_name = team.get("name", "")
+            team_abbr = team.get("abbreviation") or team.get("abbr") or team.get("short_name")
 
-            if not team_api_id and not team_name:
+            if not team_api_id and not team_name and not team_abbr:
                 logger.warning(f"Could not determine team identity: {team}")
+                return None
+
+            # If abbreviation not in API response, look up from our mapping
+            if not team_abbr and team_api_id:
+                try:
+                    api_id_int = int(team_api_id)
+                    team_abbr = API_TEAM_ID_TO_ABBR.get(api_id_int)
+                except (ValueError, TypeError):
+                    pass
+
+            # Resolve internal team ID from abbreviation
+            internal_team_id = None
+            if team_abbr:
+                internal_team_id = self._resolve_team_id(team_abbr)
+
+            if internal_team_id is None:
+                logger.warning(
+                    f"Could not resolve internal team ID for {team_name} "
+                    f"(abbr={team_abbr}, api_id={team_api_id})"
+                )
                 return None
 
             # Parse conference
@@ -418,7 +502,7 @@ class StandingsCollector:
                     rank_conference = None
 
             return {
-                "team_id": int(team_api_id) if team_api_id else None,
+                "team_id": internal_team_id,  # Use internal DB team ID, not API ID
                 "season": self.season,
                 "date": self.snapshot_date,
                 "snapshot_date": self.snapshot_date,
