@@ -60,14 +60,14 @@ class ValidationQueries:
                 self.session.query(
                     GameRecord.game_id,
                     func.count(GameRecord.game_id).label("count"),
-                    func.min(GameRecord.game_date).label("game_date"),
+                    func.min(GameRecord.date).label("game_date"),
                 )
                 .group_by(GameRecord.game_id)
                 .having(func.count(GameRecord.game_id) > 1)
             )
 
             if target_date:
-                query = query.filter(func.date(GameRecord.game_date) == target_date)
+                query = query.filter(func.date(GameRecord.date) == target_date)
 
             if season:
                 query = query.filter(GameRecord.season == season)
@@ -98,7 +98,7 @@ class ValidationQueries:
         try:
             count = (
                 self.session.query(GameRecord)
-                .filter(func.date(GameRecord.game_date) == target_date)
+                .filter(func.date(GameRecord.date) == target_date)
                 .count()
             )
 
@@ -177,7 +177,7 @@ class ValidationQueries:
         try:
             games = (
                 self.session.query(GameRecord)
-                .filter(func.date(GameRecord.game_date) == target_date)
+                .filter(func.date(GameRecord.date) == target_date)
                 .all()
             )
 
