@@ -188,7 +188,7 @@ def parse_injury_data(raw: dict[str, Any]) -> dict[str, Any] | None:
     """
     # Extract player_id (required)
     player_id = raw.get("player_id") or raw.get("id")
-    if player_id is None:
+    if not player_id:  # Handle None, empty string, etc.
         return None
 
     try:
@@ -333,12 +333,21 @@ class InjuryIngester:
         # Primary format: {"team": {"report": [...]}} - StatPal API structure
         if "team" in response and isinstance(response["team"], dict):
             team_data = response["team"]
-            injuries = team_data.get("report", [])
-            if injuries:
-                return injuries
+            report = team_data.get("report", [])
+            if report:
+                # Handle both single object and list of objects
+                # API returns dict when 1 injury, list when multiple
+                if isinstance(report, dict):
+                    return [report]
+                elif isinstance(report, list):
+                    return report
+                return []
 
         # Fallback formats for backward compatibility
         injuries = response.get("injuries") or response.get("players") or []
+        # Also handle single object case for fallback formats
+        if isinstance(injuries, dict):
+            return [injuries]
         return injuries
 
     def _ingest_team(self, team_abbr: str) -> TeamIngestionStats:
