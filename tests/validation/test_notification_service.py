@@ -440,8 +440,7 @@ class TestSlackAlertSender:
 
         # Create 15 alerts
         alerts = [
-            Alert(severity="warning", title=f"Alert {i}", message=f"Message {i}")
-            for i in range(15)
+            Alert(severity="warning", title=f"Alert {i}", message=f"Message {i}") for i in range(15)
         ]
         summary = {"date": "2025-01-15", "overall_status": "fail"}
 
@@ -824,7 +823,9 @@ class TestSummaryTotalField:
         assert "total" in captured_summary
         assert captured_summary["total"] == 5
 
-    def test_fallback_to_total_if_total_checks_missing(self, sample_alert_config, sample_thresholds):
+    def test_fallback_to_total_if_total_checks_missing(
+        self, sample_alert_config, sample_thresholds
+    ):
         """[Medium Fix] Test fallback to 'total' if 'total_checks' is not in summary."""
         service = NotificationService(sample_alert_config, sample_thresholds)
 

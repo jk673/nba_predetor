@@ -925,7 +925,9 @@ checks:
 """)
         return config_file
 
-    def test_collection_summary_includes_validation(self, mock_db_repository, mock_collectors, mock_sleep):
+    def test_collection_summary_includes_validation(
+        self, mock_db_repository, mock_collectors, mock_sleep
+    ):
         """CollectionSummary should include validation results."""
         from scripts.daily_automated_collection import CollectionSummary, ValidationSummary
 
@@ -958,7 +960,9 @@ checks:
             assert hasattr(orchestrator, "run_validation")
             assert callable(orchestrator.run_validation)
 
-    def test_run_all_includes_validation_phase(self, mock_db_repository, mock_collectors, mock_sleep):
+    def test_run_all_includes_validation_phase(
+        self, mock_db_repository, mock_collectors, mock_sleep
+    ):
         """run_all should include validation phase."""
         with patch("scripts.daily_automated_collection.RateLimiter") as mock_rl:
             mock_rl.return_value.wait.return_value = 0.0
@@ -973,6 +977,7 @@ checks:
             # Mock run_validation to avoid actual execution
             with patch.object(orchestrator, "run_validation") as mock_validate:
                 from scripts.daily_automated_collection import ValidationSummary
+
                 mock_validate.return_value = ValidationSummary(
                     success=True,
                     overall_status="pass",
@@ -989,7 +994,9 @@ checks:
                 assert summary.validation is not None
                 assert summary.validation.success is True
 
-    def test_validation_failure_triggers_notification(self, mock_db_repository, mock_collectors, mock_sleep):
+    def test_validation_failure_triggers_notification(
+        self, mock_db_repository, mock_collectors, mock_sleep
+    ):
         """Validation failure should trigger failure notification."""
         with patch("scripts.daily_automated_collection.RateLimiter") as mock_rl:
             mock_rl.return_value.wait.return_value = 0.0
@@ -1005,6 +1012,7 @@ checks:
             # Mock run_validation to return failure
             with patch.object(orchestrator, "run_validation") as mock_validate:
                 from scripts.daily_automated_collection import ValidationSummary
+
                 mock_validate.return_value = ValidationSummary(
                     success=False,
                     overall_status="fail",
@@ -1025,7 +1033,9 @@ checks:
         """PHASE_NAMES should include validation phase."""
         assert "validation" in DailyCollectionOrchestrator.PHASE_NAMES
 
-    def test_summary_log_includes_validation_info(self, mock_db_repository, mock_collectors, mock_sleep):
+    def test_summary_log_includes_validation_info(
+        self, mock_db_repository, mock_collectors, mock_sleep
+    ):
         """Summary log should include validation information."""
         import io
         import logging

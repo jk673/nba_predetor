@@ -392,9 +392,9 @@ class TestVerifySchema:
 
         result = verify_schema(test_db_conn)
 
-        assert result[
-            "is_valid"
-        ], f"Schema not valid: missing tables={result['missing_tables']}, missing indexes={result['missing_indexes']}"
+        assert result["is_valid"], (
+            f"Schema not valid: missing tables={result['missing_tables']}, missing indexes={result['missing_indexes']}"
+        )
         assert len(result["tables"]) >= 6
         assert len(result["indexes"]) >= 6
 
@@ -492,9 +492,9 @@ class TestTableColumnsMatchSchema:
             for col_name, is_pk in expected_columns:
                 assert col_name in column_dict, f"Column {col_name} missing from {table_name}"
                 if is_pk:
-                    assert column_dict[col_name][
-                        "pk"
-                    ], f"Column {col_name} should be PK in {table_name}"
+                    assert column_dict[col_name]["pk"], (
+                        f"Column {col_name} should be PK in {table_name}"
+                    )
 
 
 class TestDataIntegrity:

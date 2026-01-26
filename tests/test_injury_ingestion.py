@@ -696,8 +696,185 @@ class TestEdgeCases:
         assert repo.count_injuries(active_only=True) == 0
 
 
+class TestApiResponseParsing:
+    """Tests for API response structure parsing: team.report[]."""
+
+    def test_fetch_injuries_parses_team_report_structure(self):
+        """Test that _fetch_injuries correctly parses team.report[] structure."""
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Simulated actual StatPal API response structure
+        team_report_response = {
+            "team": {
+                "report": [
+                    {
+                        "player_id": 100,
+                        "player_name": "LeBron James",
+                        "status": "Out",
+                        "description": "Ankle sprain",
+                        "date": "2025-01-20",
+                    },
+                    {
+                        "player_id": 101,
+                        "player_name": "Anthony Davis",
+                        "status": "GTD",
+                        "description": "Knee soreness",
+                        "date": "2025-01-20",
+                    },
+                ]
+            }
+        }
+
+        with patch.object(
+            ingester.client, "get_injuries_by_abbr", return_value=team_report_response
+        ):
+            injuries = ingester._fetch_injuries("lal")
+
+        assert len(injuries) == 2
+        assert injuries[0]["player_name"] == "LeBron James"
+        assert injuries[1]["player_name"] == "Anthony Davis"
+
+    def test_fetch_injuries_falls_back_to_injuries_key(self):
+        """Test backward compatibility with 'injuries' key."""
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Old format with 'injuries' key
+        fallback_response = {
+            "injuries": [
+                {"player_id": 200, "player_name": "Player 1", "status": "Out"},
+                {"player_id": 201, "player_name": "Player 2", "status": "GTD"},
+            ]
+        }
+
+        with patch.object(ingester.client, "get_injuries_by_abbr", return_value=fallback_response):
+            injuries = ingester._fetch_injuries("bos")
+
+        assert len(injuries) == 2
+
+    def test_fetch_injuries_falls_back_to_players_key(self):
+        """Test backward compatibility with 'players' key."""
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Old format with 'players' key
+        fallback_response = {
+            "players": [
+                {"player_id": 300, "player_name": "Player 3", "status": "Questionable"},
+            ]
+        }
+
+        with patch.object(ingester.client, "get_injuries_by_abbr", return_value=fallback_response):
+            injuries = ingester._fetch_injuries("gs")
+
+        assert len(injuries) == 1
+
+    def test_fetch_injuries_team_report_takes_priority(self):
+        """Test that team.report[] structure takes priority over fallback keys."""
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Response with both structures - team.report[] should win
+        mixed_response = {
+            "team": {
+                "report": [
+                    {"player_id": 400, "player_name": "Primary Injury", "status": "Out"},
+                ]
+            },
+            "injuries": [
+                {"player_id": 401, "player_name": "Fallback Injury 1", "status": "GTD"},
+                {"player_id": 402, "player_name": "Fallback Injury 2", "status": "Out"},
+            ],
+        }
+
+        with patch.object(ingester.client, "get_injuries_by_abbr", return_value=mixed_response):
+            injuries = ingester._fetch_injuries("chi")
+
+        # Should use team.report[] (1 injury) not injuries (2 injuries)
+        assert len(injuries) == 1
+        assert injuries[0]["player_name"] == "Primary Injury"
+
+    def test_fetch_injuries_handles_empty_team_report(self):
+        """Test handling of empty team.report[] falls back to other keys."""
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Empty team.report[] should fall back
+        empty_team_response = {
+            "team": {
+                "report": []
+            },
+            "injuries": [
+                {"player_id": 500, "player_name": "Fallback Injury", "status": "Out"},
+            ],
+        }
+
+        with patch.object(ingester.client, "get_injuries_by_abbr", return_value=empty_team_response):
+            injuries = ingester._fetch_injuries("mia")
+
+        # Should fall back to 'injuries' key since team.report is empty
+        assert len(injuries) == 1
+        assert injuries[0]["player_name"] == "Fallback Injury"
+
+    def test_full_ingestion_with_team_report_structure(self):
+        """Integration test: full ingestion with team.report[] structure."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+
+        ingester = InjuryIngester(
+            season=2025,
+            dry_run=False,
+            interval_seconds=0,
+            use_mock=False,
+        )
+        ingester.repo = repo
+
+        team_report_response = {
+            "team": {
+                "report": [
+                    {"player_id": 1, "player_name": "Injured Star", "status": "Out"},
+                    {"player_id": 2, "player_name": "Questionable Player", "status": "GTD"},
+                ]
+            }
+        }
+
+        with patch.object(
+            ingester.client, "get_injuries_by_abbr", return_value=team_report_response
+        ):
+            with patch("scripts.ingest.injuries.get_team_abbreviations", return_value=["bos"]):
+                stats = ingester.ingest_all()
+
+        assert stats.total_teams == 1
+        assert stats.total_injuries_fetched == 2
+        assert stats.total_injuries_inserted == 2
+        assert stats.total_errors == 0
+
+        # Verify in database
+        active = repo.get_active_injuries_by_team("bos")
+        assert len(active) == 2
+
+
 class TestInjuryRecordSchema:
-    """Tests for injury record schema fields."""
 
     @pytest.fixture
     def repo(self):

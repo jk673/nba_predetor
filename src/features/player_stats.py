@@ -197,7 +197,7 @@ def verify_collection(
         return False
 
     logger.info(
-        f"Verification: Top scorer is {top_scorer.player_name} " f"with {top_scorer.ppg:.1f} PPG"
+        f"Verification: Top scorer is {top_scorer.player_name} with {top_scorer.ppg:.1f} PPG"
     )
 
     return True

@@ -797,9 +797,9 @@ class TestStatPalAPIConnection:
         assert isinstance(response, dict)
 
         # Should have statistics key
-        assert (
-            "statistics" in response
-        ), f"Response missing 'statistics' key: {list(response.keys())}"
+        assert "statistics" in response, (
+            f"Response missing 'statistics' key: {list(response.keys())}"
+        )
 
     def test_fetch_team_stats_has_categories(self, client):
         """Test that team stats response contains Game and Shooting categories."""
@@ -836,9 +836,9 @@ class TestStatPalAPIConnection:
             # Check first player has expected fields
             player = players[0]
             assert "id" in player or "player_id" in player, f"Player missing ID: {player.keys()}"
-            assert (
-                "name" in player or "full_name" in player
-            ), f"Player missing name: {player.keys()}"
+            assert "name" in player or "full_name" in player, (
+                f"Player missing name: {player.keys()}"
+            )
 
     def test_parsed_stats_have_valid_values(self, client):
         """Test that parsed stats contain valid numeric values."""
@@ -857,9 +857,9 @@ class TestStatPalAPIConnection:
             # Values should be numeric
             for key, value in parsed.items():
                 if value is not None:
-                    assert isinstance(
-                        value, int | float
-                    ), f"{key} should be numeric, got {type(value)}"
+                    assert isinstance(value, int | float), (
+                        f"{key} should be numeric, got {type(value)}"
+                    )
 
 
 @pytest.mark.integration

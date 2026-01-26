@@ -59,8 +59,7 @@ class InjuryFeatureExtractor:
             impact = injury_rate * 10.0  # Scale to 0-10 range
 
             logger.debug(
-                f"Team {team_id}: {len(injured_players)}/{len(roster)} injured, "
-                f"impact={impact:.2f}"
+                f"Team {team_id}: {len(injured_players)}/{len(roster)} injured, impact={impact:.2f}"
             )
 
             return impact

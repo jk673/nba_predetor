@@ -387,9 +387,9 @@ class TestT4StandingsTableDDL:
                 unique_index = idx
                 break
 
-        assert (
-            unique_index is not None
-        ), "Unique constraint on (team_id, season, snapshot_date) not found"
+        assert unique_index is not None, (
+            "Unique constraint on (team_id, season, snapshot_date) not found"
+        )
 
     def test_foreign_key_constraint(self):
         """Test that team_id has foreign key to teams table."""
@@ -628,8 +628,206 @@ class TestT6UpsertNoDuplicates:
         assert updated_standing.wins == 25
 
 
+class TestNestedApiResponseParsing:
+    """Tests for nested API response structure: standings.tournament.league[].division[].team[]."""
+
+    def test_extract_teams_from_nested_structure(self):
+        """Test extracting teams from nested tournament structure."""
+        collector = StandingsCollector(dry_run=True)
+
+        # Simulated actual StatPal API response structure
+        nested_response = {
+            "standings": {
+                "tournament": {
+                    "league": [
+                        {
+                            "name": "Eastern Conference",
+                            "division": [
+                                {
+                                    "name": "Atlantic",
+                                    "team": [
+                                        {
+                                            "team_id": 1,
+                                            "name": "Boston Celtics",
+                                            "won": 35,
+                                            "lost": 10,
+                                            "home": "20-3",
+                                            "away": "15-7",
+                                            "last_10": "8-2",
+                                            "streak": "W5",
+                                            "gb": "-",
+                                        },
+                                        {
+                                            "team_id": 2,
+                                            "name": "New York Knicks",
+                                            "won": 28,
+                                            "lost": 17,
+                                            "home": "15-5",
+                                            "away": "13-12",
+                                            "last_10": "6-4",
+                                            "streak": "L1",
+                                            "gb": "7.0",
+                                        },
+                                    ],
+                                },
+                                {
+                                    "name": "Central",
+                                    "team": [
+                                        {
+                                            "team_id": 3,
+                                            "name": "Cleveland Cavaliers",
+                                            "won": 32,
+                                            "lost": 13,
+                                            "home": "18-4",
+                                            "away": "14-9",
+                                            "last_10": "7-3",
+                                            "streak": "W2",
+                                            "gb": "3.0",
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                        {
+                            "name": "Western Conference",
+                            "division": [
+                                {
+                                    "name": "Pacific",
+                                    "team": [
+                                        {
+                                            "team_id": 4,
+                                            "name": "Golden State Warriors",
+                                            "won": 25,
+                                            "lost": 20,
+                                            "home": "14-8",
+                                            "away": "11-12",
+                                            "last_10": "5-5",
+                                            "streak": "L2",
+                                            "gb": "-",
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    ]
+                }
+            }
+        }
+
+        teams = collector._extract_teams_from_response(nested_response)
+
+        assert len(teams) == 4
+
+        # Verify conference was set from parent
+        boston = next(t for t in teams if t["name"] == "Boston Celtics")
+        assert boston["conference"] == "East"
+        assert boston["division"] == "Atlantic"
+
+        warriors = next(t for t in teams if t["name"] == "Golden State Warriors")
+        assert warriors["conference"] == "West"
+        assert warriors["division"] == "Pacific"
+
+    def test_extract_teams_uses_won_lost_fields(self):
+        """Test that 'won' and 'lost' field names are supported."""
+        collector = StandingsCollector(dry_run=True)
+
+        response = {
+            "standings": {
+                "tournament": {
+                    "league": [
+                        {
+                            "name": "Eastern Conference",
+                            "division": [
+                                {
+                                    "name": "Atlantic",
+                                    "team": [
+                                        {
+                                            "team_id": 1,
+                                            "name": "Boston Celtics",
+                                            "won": 35,  # Using "won" instead of "wins"
+                                            "lost": 10,  # Using "lost" instead of "losses"
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    ]
+                }
+            }
+        }
+
+        teams = collector._extract_teams_from_response(response)
+        assert len(teams) == 1
+
+        # Parse the team and verify wins/losses are extracted correctly
+        standing = collector._parse_team_standing(teams[0], 1)
+        assert standing is not None
+        assert standing["wins"] == 35
+        assert standing["losses"] == 10
+
+    def test_fallback_to_flat_list_when_no_nested_structure(self):
+        """Test that flat list format still works (backward compatibility)."""
+        collector = StandingsCollector(dry_run=True)
+
+        flat_response = {
+            "standings": [
+                {"team_id": 1, "name": "Team 1", "conference": "East", "wins": 20, "losses": 10},
+                {"team_id": 2, "name": "Team 2", "conference": "West", "wins": 18, "losses": 12},
+            ]
+        }
+
+        teams = collector._extract_teams_from_response(flat_response)
+
+        assert len(teams) == 2
+        assert teams[0]["wins"] == 20
+        assert teams[1]["wins"] == 18
+
+    def test_full_collection_with_nested_structure(self):
+        """Integration test: collection with nested API structure."""
+        collector = StandingsCollector(dry_run=True)
+
+        # Simplified nested response with all 30 teams would be too long
+        # Test with a subset
+        nested_response = {
+            "standings": {
+                "tournament": {
+                    "league": [
+                        {
+                            "name": "Eastern Conference",
+                            "division": [
+                                {
+                                    "name": "Atlantic",
+                                    "team": [
+                                        {
+                                            "team_id": i,
+                                            "name": f"East Team {i}",
+                                            "won": 30 - i,
+                                            "lost": 10 + i,
+                                            "home": "15-5",
+                                            "away": "15-5",
+                                            "last_10": "7-3",
+                                            "streak": "W3",
+                                            "gb": "-" if i == 1 else str(i),
+                                        }
+                                        for i in range(1, 6)
+                                    ],
+                                },
+                            ],
+                        },
+                    ]
+                }
+            }
+        }
+
+        with patch.object(collector.client, "get_standings", return_value=nested_response):
+            stats = collector.collect()
+
+        assert stats.teams_fetched == 5
+        # All should have East conference
+        assert stats.validation_errors == 0
+
+
 class TestStatsLogging:
-    """Test collection statistics logging."""
 
     def test_stats_to_dict(self):
         """Test that stats can be converted to dict."""

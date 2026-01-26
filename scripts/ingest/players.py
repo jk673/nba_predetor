@@ -280,6 +280,14 @@ class PlayerRosterIngester:
             )
 
         # Extract players from various response formats
+        # Primary format: {"team": {"player": [...]}} - StatPal API structure
+        if "team" in response and isinstance(response["team"], dict):
+            team_data = response["team"]
+            players = team_data.get("player", [])
+            if players:
+                return players
+
+        # Fallback formats for backward compatibility
         players = response.get("players") or response.get("roster") or []
         return players
 
@@ -388,9 +396,7 @@ class PlayerRosterIngester:
             # Progress update every 5 teams
             if (i + 1) % 5 == 0:
                 progress_pct = (i + 1) / len(teams) * 100
-                logger.info(
-                    f"Progress: {i + 1}/{len(teams)} teams processed " f"({progress_pct:.0f}%)"
-                )
+                logger.info(f"Progress: {i + 1}/{len(teams)} teams processed ({progress_pct:.0f}%)")
 
         self.stats.log_summary()
         return self.stats

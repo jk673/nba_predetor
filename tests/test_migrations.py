@@ -7,6 +7,8 @@ Tests verify:
 - Migrations can be rolled back (downgrade)
 - Migration history is tracked
 - Migrations are idempotent
+
+NOTE: These tests require alembic to be installed. They will be skipped if alembic is not available.
 """
 
 import os
@@ -15,9 +17,12 @@ from pathlib import Path
 
 import pytest
 
-from alembic import command
-from alembic.config import Config
-from alembic.script import ScriptDirectory
+# Skip entire module if alembic is not installed
+pytest.importorskip("alembic", reason="alembic not installed")
+
+from alembic import command  # noqa: E402
+from alembic.config import Config  # noqa: E402
+from alembic.script import ScriptDirectory  # noqa: E402
 
 
 @pytest.fixture

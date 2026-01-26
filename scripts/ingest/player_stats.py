@@ -371,9 +371,7 @@ class PlayerStatsIngester:
             # Progress update every 5 teams
             if (i + 1) % 5 == 0:
                 progress_pct = (i + 1) / len(teams) * 100
-                logger.info(
-                    f"Progress: {i + 1}/{len(teams)} teams processed " f"({progress_pct:.0f}%)"
-                )
+                logger.info(f"Progress: {i + 1}/{len(teams)} teams processed ({progress_pct:.0f}%)")
 
         self.stats.log_summary()
         return self.stats

@@ -11,6 +11,12 @@ max_cost_usd = 100
 
 [[mcp_servers]]
 name = "atlassian"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-atlassian"]
+
+[mcp_servers.env]
+ATLASSIAN_SITE_URL = "https://jimmykimmy5.atlassian.net"
+ATLASSIAN_API_TOKEN = "ATATT3xFfGF0Jl9yRfCMNw6tasE0HT2Rs_ho4RsP85P-xHO0fGO4Qh0O0_80D-qs4Oo-ijposwdcF8jixonkRWo8F605SsjUqfZLa52g4uGqtUTk6cP50VuRGVEBwxv_fzLFcYA84qnRP68zC-lA5WIInihl4Eq-uz4AMDotwm3Ua1HZX4AHQII=8B26A705"
 
 
 [ui]

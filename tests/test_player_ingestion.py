@@ -504,8 +504,152 @@ class TestPlayerRecordSchema:
         assert player.salary is None
 
 
+class TestApiResponseParsing:
+    """Tests for API response structure parsing: team.player[]."""
+
+    def test_fetch_roster_parses_team_player_structure(self):
+        """Test that _fetch_roster correctly parses team.player[] structure."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Simulated actual StatPal API response structure
+        team_player_response = {
+            "team": {
+                "player": [
+                    {
+                        "id": 100,
+                        "full_name": "LeBron James",
+                        "position": "SF",
+                        "age": 39,
+                    },
+                    {
+                        "id": 101,
+                        "full_name": "Anthony Davis",
+                        "position": "PF/C",
+                        "age": 31,
+                    },
+                    {
+                        "id": 102,
+                        "full_name": "D'Angelo Russell",
+                        "position": "PG",
+                        "age": 28,
+                    },
+                ]
+            }
+        }
+
+        with patch.object(ingester.client, "get_roster_by_abbr", return_value=team_player_response):
+            players = ingester._fetch_roster("lal")
+
+        assert len(players) == 3
+        assert players[0]["full_name"] == "LeBron James"
+        assert players[1]["full_name"] == "Anthony Davis"
+        assert players[2]["full_name"] == "D'Angelo Russell"
+
+    def test_fetch_roster_falls_back_to_players_key(self):
+        """Test backward compatibility with 'players' key."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Old format with 'players' key
+        fallback_response = {
+            "players": [
+                {"id": 200, "full_name": "Player 1", "position": "PG"},
+                {"id": 201, "full_name": "Player 2", "position": "SG"},
+            ]
+        }
+
+        with patch.object(ingester.client, "get_roster_by_abbr", return_value=fallback_response):
+            players = ingester._fetch_roster("bos")
+
+        assert len(players) == 2
+
+    def test_fetch_roster_falls_back_to_roster_key(self):
+        """Test backward compatibility with 'roster' key."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Old format with 'roster' key
+        fallback_response = {
+            "roster": [
+                {"id": 300, "full_name": "Player 3", "position": "SF"},
+            ]
+        }
+
+        with patch.object(ingester.client, "get_roster_by_abbr", return_value=fallback_response):
+            players = ingester._fetch_roster("gs")
+
+        assert len(players) == 1
+
+    def test_fetch_roster_team_player_takes_priority(self):
+        """Test that team.player[] structure takes priority over fallback keys."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Response with both structures - team.player[] should win
+        mixed_response = {
+            "team": {
+                "player": [
+                    {"id": 400, "full_name": "Primary Player", "position": "C"},
+                ]
+            },
+            "players": [
+                {"id": 401, "full_name": "Fallback Player", "position": "PG"},
+                {"id": 402, "full_name": "Fallback Player 2", "position": "SG"},
+            ],
+        }
+
+        with patch.object(ingester.client, "get_roster_by_abbr", return_value=mixed_response):
+            players = ingester._fetch_roster("chi")
+
+        # Should use team.player[] (1 player) not players (2 players)
+        assert len(players) == 1
+        assert players[0]["full_name"] == "Primary Player"
+
+    def test_fetch_roster_handles_empty_team_player(self):
+        """Test handling of empty team.player[] falls back to other keys."""
+        ingester = PlayerRosterIngester(
+            season=2025,
+            dry_run=True,
+            interval_seconds=0,
+            use_mock=False,
+        )
+
+        # Empty team.player[] should fall back
+        empty_team_response = {
+            "team": {
+                "player": []
+            },
+            "players": [
+                {"id": 500, "full_name": "Fallback Player", "position": "SF"},
+            ],
+        }
+
+        with patch.object(ingester.client, "get_roster_by_abbr", return_value=empty_team_response):
+            players = ingester._fetch_roster("mia")
+
+        # Should fall back to 'players' key since team.player is empty
+        assert len(players) == 1
+        assert players[0]["full_name"] == "Fallback Player"
+
+
 class TestEdgeCases:
-    """Edge case tests."""
 
     @pytest.fixture
     def repo(self):

@@ -1,218 +1,207 @@
-## 실행 계획: NBA11-15 - Duplicate/Missing Data Check Logic
+# PLAN.md - 현재 실행 계획
 
-### 📋 **이슈 개요**
-- **이슈**: NBA11-15 - Duplicate/Missing Data Check Logic1
-- **상태**: 진행 중
-- **우선순위**: Medium
-- **상위 에픽**: NBA11-1 - Data Pipeline Foundation
+> ⚠️ **Claude Code 필독**: 이 파일은 현재 진행 중인 작업의 컨텍스트입니다.  
+> 새 세션 시작 시 반드시 이 파일과 관련 PRD를 먼저 읽으세요.
 
 ---
 
-### ✅ **Acceptance Criteria (수락 기준)**
+## 📍 현재 작업
 
-1. **[x] 일별 수집 후 검증 쿼리 자동 실행**
-   - 데이터 수집 파이프라인이 완료된 후 자동으로 검증 로직이 실행되어야 함
-
-2. **[x] 중복 match_id 0건 확인**
-   - 동일한 경기(match_id)가 중복으로 저장되지 않았는지 확인
-
-3. **[x] 예상 경기 수 vs 실제 수집 수 비교**
-   - 해당 날짜에 예상되는 경기 수와 실제로 수집된 경기 수를 비교
-
-4. **[x] 이상 시 알림 발송**
-   - 검증 과정에서 문제가 발견되면 알림을 발송
-
-5. **[x] 모든 테스트 만족**
-   - 작성된 모든 테스트가 통과해야 함 (106개 테스트 통과)
+**Jira Issue**: NBA11-16 - 팀 초기 Elo 세팅  
+**PRD**: `docs/prd/NBA11-16-elo-initialization.md`  
+**Status**: 🟡 진행 중  
+**Last Updated**: 2025-01-26
 
 ---
 
-### 📝 **하위 작업 (Subtasks)**
+## 🎯 목표 요약
 
-#### **1. NBA11-105: 검증 SQL 쿼리 작성**
-- **상태**: ✅ 완료
-- **작업 내용**:
-  - 중복 match_id 검출 쿼리 작성
-  - 예상 경기 수 vs 실제 수집 수 비교 쿼리 작성
-  - 데이터 무결성 검증 쿼리 작성
-
-#### **2. NBA11-106: 검증 결과 리포트 생성**
-- **상태**: ✅ 완료
-- **작업 내용**:
-  - 검증 결과를 구조화된 형태로 리포트 생성
-  - 문제 발견 시 상세 정보 포함
-  - 리포트 포맷 정의 (JSON, 텍스트 등)
-
-#### **3. NBA11-107: 임계치 초과 시 알림 로직**
-- **상태**: ✅ 완료
-- **작업 내용**:
-  - 알림 발송 로직 구현
-  - 임계치 설정 (중복 건수, 누락 경기 수 등)
-  - 알림 채널 통합 (이메일, Slack 등)
+NBA 30개 팀의 시즌별 Elo 레이팅을 저장하고 관리하는 시스템 구축:
+1. `team_elo` 테이블 생성 (SQLAlchemy + Alembic)
+2. 시즌 초기화 로직 (기본 1500 또는 carry-over)
+3. CLI 명령어 제공
+4. 정책 문서화
 
 ---
 
-### 🔧 **구현 단계별 계획**
+## 📋 Subtask 체크리스트
 
-#### **Phase 1: 검증 쿼리 작성 (NBA11-105)**
+### Phase 1: 데이터 레이어 ⬜
+
+- [ ] **TASK-1**: TeamElo SQLAlchemy 모델 정의
+  - File: `src/db/models.py`
+  - 컬럼: id, team_id(FK), season, elo_rating, updated_at
+  - Unique constraint: (team_id, season)
+  - Test: `tests/db/test_team_elo_model.py`
+
+- [ ] **TASK-2**: Alembic 마이그레이션 생성
+  - Command: `alembic revision --autogenerate -m "add team_elo table"`
+  - Verify: `alembic upgrade head` → `alembic downgrade -1` → `alembic upgrade head`
+
+### Phase 2: 핵심 로직 ⬜
+
+- [ ] **TASK-3**: EloInitializer 클래스 구현
+  - File: `src/elo/initializer.py` (NEW)
+  - Methods:
+    - `initialize_season(season: str, use_carryover: bool = True)`
+    - `calculate_carryover(prev_elo: float) -> float`
+    - `get_previous_season(current_season: str) -> str | None`
+  - Test: `tests/elo/test_initializer.py`
+
+- [ ] **TASK-4**: carry-over 로직 상세 구현
+  - Formula: `new_elo = prev_elo * 0.75 + 1500 * 0.25`
+  - Edge cases: 전 시즌 데이터 없음 → 1500 폴백
+  - Test: 경계값 테스트 (1700, 1500, 1300)
+
+### Phase 3: CLI & 통합 ⬜
+
+- [ ] **TASK-5**: CLI 스크립트 작성
+  - File: `scripts/init_elo.py` (NEW)
+  - Options: `--season`, `--force-reset`, `--no-carryover`, `--dry-run`
+  - Test: `tests/scripts/test_init_elo_cli.py` (optional)
+
+- [ ] **TASK-6**: 기존 Elo 엔진과 통합
+  - File: `src/elo/engine.py` (확인 필요)
+  - 경기 결과 반영 시 team_elo 업데이트 연동
+  - Test: 통합 테스트
+
+### Phase 4: 문서화 ⬜
+
+- [ ] **TASK-7**: 시즌 리셋 정책 문서화
+  - File: `docs/elo-reset-policy.md` (NEW)
+  - 내용: carry-over 공식, CLI 사용법, 자동화 고려사항
+
+---
+
+## 🔧 기술 스펙
+
+### TeamElo 모델
+
 ```python
-# 구현할 파일: src/validation/queries.py (기존 파일 확장)
-1. duplicate_match_id_check() - 중복 match_id 검출
-2. expected_vs_actual_games_check() - 경기 수 비교
-3. data_completeness_check() - 데이터 완전성 검증
+class TeamElo(Base):
+    __tablename__ = "team_elo"
+    
+    id = Column(Integer, primary_key=True)
+    team_id = Column(Integer, ForeignKey("teams.id"), nullable=False)
+    season = Column(String(10), nullable=False)  # "2024-25"
+    elo_rating = Column(Float, nullable=False, default=1500.0)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    __table_args__ = (
+        UniqueConstraint('team_id', 'season', name='uq_team_season'),
+    )
+    
+    team = relationship("TeamRecord", back_populates="elo_ratings")
 ```
 
-**주요 검증 항목**:
-- ✅ 중복 match_id 0건 확인
-- ✅ 날짜별 예상 경기 수와 실제 수집 경기 수 비교
-- ✅ 필수 필드 누락 여부 확인
-- ✅ 데이터 타입 및 값 범위 검증
+### Carry-over 공식
 
----
-
-#### **Phase 2: 검증 결과 리포트 생성 (NBA11-106)**
 ```python
-# 구현할 파일: src/validation/report_generator.py (기존 파일 확장)
-1. generate_validation_report() - 전체 검증 결과 리포트
-2. format_duplicate_report() - 중복 데이터 리포트
-3. format_missing_games_report() - 누락 경기 리포트
-4. save_report_to_file() - 리포트 저장
+CARRYOVER_WEIGHT = 0.75
+DEFAULT_ELO = 1500.0
+
+new_elo = prev_elo * CARRYOVER_WEIGHT + DEFAULT_ELO * (1 - CARRYOVER_WEIGHT)
 ```
 
-**리포트 구조**:
-```json
-{
-  "validation_date": "2026-01-25",
-  "status": "PASS/FAIL",
-  "checks": [
-    {
-      "check_name": "duplicate_match_id",
-      "status": "PASS",
-      "duplicate_count": 0,
-      "details": []
-    },
-    {
-      "check_name": "expected_vs_actual_games",
-      "status": "FAIL",
-      "expected": 10,
-      "actual": 8,
-      "missing_games": [...]
-    }
-  ]
-}
+### 시즌 문자열 형식
+
+```
+"YYYY-YY" 형식 (예: "2024-25", "2023-24")
 ```
 
 ---
 
-#### **Phase 3: 알림 로직 구현 (NBA11-107)**
-```python
-# 구현할 파일: src/validation/alert_manager.py (신규 생성)
-1. check_thresholds() - 임계치 확인
-2. send_alert() - 알림 발송
-3. format_alert_message() - 알림 메시지 포맷팅
+## 📁 영향받는 파일
+
+### 생성 (NEW)
+```
+src/elo/initializer.py          # EloInitializer 클래스
+scripts/init_elo.py             # CLI 스크립트
+docs/elo-reset-policy.md        # 정책 문서
+tests/db/test_team_elo_model.py # 모델 테스트
+tests/elo/test_initializer.py   # 초기화 로직 테스트
+alembic/versions/xxxx_*.py      # 마이그레이션 (자동 생성)
 ```
 
-**알림 조건**:
-- 🚨 중복 match_id > 0건
-- 🚨 예상 경기 수 대비 실제 수집률 < 90%
-- 🚨 필수 필드 누락 > 0건
-
----
-
-#### **Phase 4: 자동 실행 통합** ✅ 완료
-```python
-# 수정한 파일: scripts/daily_automated_collection.py
-1. 기존 수집 로직 후 검증 로직 추가 ✅
-2. 검증 실패 시 알림 발송 ✅
-3. 로깅 및 모니터링 강화 ✅
+### 수정 (MODIFY)
+```
+src/db/models.py                # TeamElo 클래스 추가
+src/elo/__init__.py             # export 추가 (있다면)
 ```
 
-**실행 흐름**:
+### 확인 필요 (CHECK)
 ```
-데이터 수집 → 검증 쿼리 실행 → 리포트 생성 → 임계치 확인 → 알림 발송 (필요시)
+src/elo/engine.py               # 기존 구현 확인, 통합 방법 결정
+src/db/session.py               # 세션 관리 패턴 확인
+tests/conftest.py               # 기존 fixture 패턴 확인
 ```
 
 ---
 
-#### **Phase 5: 테스트 작성**
-```python
-# 구현할 파일: tests/test_validation.py (기존 파일 확장)
-1. test_duplicate_detection()
-2. test_expected_vs_actual_games()
-3. test_alert_triggering()
-4. test_report_generation()
-5. test_integration_with_daily_collection()
+## ⚠️ 주의사항 (CLAUDE.md 기반)
+
+### 테스트 필수
+- **모든 코드 변경에 pytest 필수** (CLAUDE.md 규칙)
+- AC 항목마다 최소 1개 테스트 케이스
+- 테스트 파일명: `test_<module_name>.py`
+
+### DB 컨벤션
+- GameRecord의 hybrid_property 패턴 참고하되, TeamElo는 단순하게 유지
+- FK는 `teams.id` (Integer) 사용, `teams.team_id` (String) 아님
+- SQLite 테스트 호환성 유지
+
+### 커밋 규칙
+- 작은 단위로 테스트 가능한 커밋
+- 리팩토링과 기능 변경 분리
+
+---
+
+## 🚀 다음 액션
+
+현재 시작해야 할 작업:
+
 ```
-테스트 작성 관련 고수준 전략은 다음의 문서를 참고: TEST_PLAN.md
-
----
-
-### 📂 **관련 파일 목록**
-
-**수정 필요**:
-- `src/validation/queries.py` - 검증 쿼리 추가
-- `src/validation/report_generator.py` - 리포트 생성 로직 추가
-- `scripts/daily_automated_collection.py` - 검증 로직 통합
-
-**신규 생성**:
-- `src/validation/alert_manager.py` - 알림 로직
-
-**테스트**:
-- `tests/test_validation.py` - 검증 로직 테스트 추가
-
----
-
-### 🎯 **구현 우선순위**
-
-1. **High Priority**: NBA11-105 (검증 SQL 쿼리 작성) - 핵심 로직
-2. **High Priority**: NBA11-106 (검증 결과 리포트 생성) - 결과 가시화
-3. **Medium Priority**: NBA11-107 (알림 로직) - 운영 안정성
-4. **High Priority**: 테스트 작성 - AC 충족 조건
-
----
-
-### ⚙️ **설정 추가 필요**
-
-**configs/validation.yaml** 확장:
-```yaml
-duplicate_check:
-  enabled: true
-  threshold: 0
-
-expected_games:
-  enabled: true
-  tolerance_percentage: 10  # 90% 이상 수집되어야 함
-
-alerts:
-  enabled: true
-  channels:
-    - type: email
-      recipients: ["admin@example.com"]
-    - type: slack
-      webhook_url: "https://hooks.slack.com/..."
+1. src/elo/ 디렉토리 구조 확인
+2. src/db/models.py에서 기존 모델 패턴 확인
+3. teams 테이블에 30개 팀 데이터 존재 확인
+4. TASK-1 시작: TeamElo 모델 정의
 ```
 
 ---
 
-### ✅ **완료 조건 체크리스트**
+## 📝 진행 로그
 
-- [x] 중복 match_id 검출 쿼리 구현 및 테스트
-- [x] 예상 vs 실제 경기 수 비교 쿼리 구현 및 테스트
-- [x] 검증 결과 리포트 생성 기능 구현
-- [x] 알림 로직 구현 (임계치 설정 포함)
-- [x] daily_automated_collection.py에 검증 로직 통합
-- [x] 모든 단위 테스트 작성 및 통과 (106개 테스트 통과)
-- [x] 통합 테스트 작성 및 통과
-- [x] 문서화 (README 또는 주석)
+| Date | Action | Result |
+|------|--------|--------|
+| 2025-01-26 | PRD 작성 | ✅ `docs/prd/NBA11-16-elo-initialization.md` |
+| 2025-01-26 | PLAN.md 작성 | ✅ 현재 파일 |
+| | TASK-1 시작 | ⬜ 대기 중 |
 
 ---
 
-이 실행 계획을 Claude Code에 전달하여 단계별로 구현을 진행하시겠습니까? 아니면 특정 단계부터 시작하거나, 계획을 수정하시겠습니까?
+## 🔗 참조 링크
 
-**다음 옵션**:
-1. 🚀 **Phase 1부터 구현 시작** - 검증 쿼리 작성부터 시작
-2. 📝 **기존 코드 분석** - 현재 validation 관련 코드 먼저 확인
-3. ✏️ **계획 수정** - 특정 부분 조정 필요
-4. 💬 **질문/논의** - 구현 방향에 대해 더 논의
+- **Jira Issue**: NBA11-16
+- **Parent Epic**: NBA11-2 (Elo Baseline Engine)
+- **PRD**: `docs/prd/NBA11-16-elo-initialization.md`
+- **CLAUDE.md**: 프로젝트 컨벤션 및 규칙
+- **Architecture**: `docs/ARCHITECTURE.md`
 
-어떻게 진행하시겠습니까?
+---
+
+## 💬 Claude Code에게
+
+새 세션을 시작했다면:
+
+1. **이 파일을 읽었습니까?** → 현재 작업 컨텍스트 파악
+2. **PRD를 읽었습니까?** → `docs/prd/NBA11-16-elo-initialization.md`
+3. **CLAUDE.md를 읽었습니까?** → 프로젝트 규칙 및 컨벤션
+4. **체크리스트에서 ⬜인 다음 TASK를 찾으세요**
+5. **해당 TASK 구현 후 이 파일의 체크리스트를 ✅로 업데이트하세요**
+
+```bash
+# 작업 시작 전 항상 실행
+cat PLAN.md
+cat docs/prd/NBA11-16-elo-initialization.md
+cat CLAUDE.md
+```

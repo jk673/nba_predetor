@@ -3,196 +3,94 @@
 ## Installation
 
 ```bash
-# Install dependencies
-make install
-
-# Install dev dependencies (for testing)
-make install-dev
-
-# Configure environment
-cp .env.example .env
-# Edit .env and set STATPAL_ACCESS_KEY
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e .[dev]
 ```
 
-## Basic Usage
+## Configure environment
 
-### 1. Predict Tomorrow's Games
+Create a `.env` file with at least:
+
+```bash
+STATPAL_ACCESS_KEY=your_api_key
+DATABASE_URL=sqlite:///./nba_predictor.db
+```
+
+Optional:
+
+```bash
+STATPAL_BASE_URL=https://api.statpal.com
+SLACK_WEBHOOK_URL=optional_webhook
+SEASON=2024
+```
+
+## Basic usage
+
+### 1) Collect data
+
+```bash
+python -m scripts.backfill_schedule --season 2024
+python -m scripts.collect_daily --days 7
+python -m scripts.collect_standings
+python -m scripts.ingest.players
+python -m scripts.ingest.player_stats
+python -m scripts.ingest.injuries
+```
+
+### 2) Predict tomorrow's games
 
 ```bash
 python -m src.predict
-# or
-make run-predict
 ```
 
-### 2. Launch Dashboard
+### 3) Launch dashboard
 
 ```bash
 streamlit run dashboard/app.py
-# or
-make run-dashboard
 ```
 
-### 3. Run Tests
+### 4) Validate data
 
 ```bash
-pytest
-# or
-make test
+python -m scripts.validate_daily --date 2025-01-15 --expected-games 10
 ```
 
-## Code Examples
-
-### Calculate Elo Win Probability
-
-```python
-from src.db import DatabaseRepository
-from src.elo import EloEngine
-
-db = DatabaseRepository()
-elo = EloEngine(db_repo=db)
-
-# Calculate P0 for a matchup
-home_win_prob, home_elo, away_elo = elo.calculate_p0(
-    home_team_id=1,
-    away_team_id=2,
-    season=2024
-)
-
-print(f"Home win probability: {home_win_prob:.1%}")
-```
-
-### Extract Features
-
-```python
-from src.features import InjuryFeatureExtractor, RosterPowerExtractor
-
-injury_extractor = InjuryFeatureExtractor()
-roster_extractor = RosterPowerExtractor()
-
-# Get injury features
-injury_features = injury_extractor.extract_features(
-    home_team_id=1,
-    away_team_id=2
-)
-
-# Get roster features
-roster_features = roster_extractor.extract_features(
-    home_team_id=1,
-    away_team_id=2
-)
-
-print(f"Injury impact diff: {injury_features['injury_impact_diff']:.2f}")
-print(f"Roster power diff: {roster_features['roster_power_diff']:.2f}")
-```
-
-### Train ML Model
-
-```python
-from src.models import ModelTrainer
-import pandas as pd
-import numpy as np
-
-# Prepare data (from database or CSV)
-X = pd.DataFrame(...)  # features
-y = np.array(...)      # outcomes (1=home win, 0=away win)
-p0 = np.array(...)     # Elo base probabilities
-
-# Train model
-trainer = ModelTrainer(
-    model_type="lightgbm",
-    use_residual=True  # Predict deviation from Elo
-)
-
-metrics = trainer.train(X, y, p0=p0)
-trainer.save()
-
-print(f"Test accuracy: {metrics['test_accuracy']:.3f}")
-```
-
-### Make Predictions
-
-```python
-from src.models import ModelPredictor
-from pathlib import Path
-
-# Load trained model
-predictor = ModelPredictor(
-    model_path=Path("models/lightgbm_residual_model.pkl")
-)
-
-# Predict single game
-features = {
-    "injury_impact_diff": -2.0,
-    "roster_power_diff": 5.0,
-    "h2h_advantage": 1.5,
-    "rest_advantage": 1,
-    # ... other features
-}
-
-prob = predictor.predict_probability(
-    features=features,
-    p0=0.64  # Elo base probability
-)
-
-print(f"Final win probability: {prob:.1%}")
-```
-
-## Project Structure Overview
+## Project structure overview
 
 ```
 src/
-├── statpal/      # API client (caching, retry, backoff)
-├── db/           # Database (SQLAlchemy ORM + repository)
-├── elo/          # Elo rating system (P0 calculation)
-├── features/     # Feature extractors (5 types)
-├── models/       # ML models (train/predict/ensemble)
-├── predict/      # Prediction runner (entry point)
-└── eval/         # Evaluation metrics
+  statpal/      API client (caching, retry, backoff)
+  db/           Database (SQLAlchemy ORM + repository)
+  elo/          Elo rating system (P0 calculation)
+  features/     Feature extractors
+  predict/      Prediction runner (entry point)
+  eval/         Evaluation metrics
+  utils/        Retry, rate limiting, hashing
+  validation/   Data quality checks and alerting
 
-dashboard/        # Streamlit UI
-configs/          # YAML configuration
-tests/            # Test suite
+scripts/        Collection, ingestion, validation, and migration CLIs
+dashboard/      Streamlit UI
+configs/        YAML configuration
+tests/          Test suite
 ```
 
 ## Workflow
 
-1. **Data Collection**: StatPal API fetches games, teams, players
-2. **Elo P0**: Calculate base win probability from team ratings
-3. **Features**: Extract injury, roster, H2H, rest, rolling stats
-4. **ML Correction**: Apply trained model to adjust P0
-5. **Storage**: Save predictions to database
-6. **Evaluation**: Track accuracy, log loss, calibration
-
-## Configuration
-
-Edit `.env` or `configs/default.yaml`:
-
-```yaml
-# Elo settings
-elo:
-  initial_rating: 1500.0
-  k_factor: 20.0
-  home_advantage: 100.0
-
-# Model settings
-model:
-  type: "lightgbm"  # logistic, lightgbm, xgboost
-  use_residual_correction: true
-```
+1. Data collection from StatPal.
+2. Elo P0 computed from team ratings.
+3. Features extracted (injury, roster, H2H, rest, rolling).
+4. ML correction applied if a model artifact exists.
+5. Predictions stored and served via dashboard.
 
 ## Development
 
 ```bash
-# Format code
-make format
-
-# Run linting
-make lint
-
-# Clean cache
-make clean
+ruff format .
+ruff check .
+pytest -q
 ```
 
-## Need Help?
+## Need help?
 
-See full documentation in [README.md](README.md)
+See full documentation in `README.md`.

@@ -314,14 +314,22 @@ class SeasonBackfiller:
 
             try:
                 # Try various date formats
-                for fmt in ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"]:
+                for fmt in ["%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%m/%d/%Y"]:
                     try:
                         game_date = datetime.strptime(f"{date_str} {time_str}", f"{fmt} %H:%M")
                         break
                     except ValueError:
                         continue
                 else:
-                    game_date = datetime.strptime(date_str, "%Y-%m-%d")
+                    # Try date-only formats as fallback
+                    for fmt in ["%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y"]:
+                        try:
+                            game_date = datetime.strptime(date_str, fmt)
+                            break
+                        except ValueError:
+                            continue
+                    else:
+                        raise ValueError(f"No matching format for {date_str}")
             except ValueError as e:
                 logger.warning(f"Failed to parse date {date_str}: {e}")
                 return None

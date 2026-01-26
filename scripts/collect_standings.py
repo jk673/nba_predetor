@@ -373,9 +373,9 @@ class StandingsCollector:
             # Parse division
             division = team.get("division") or team.get("div")
 
-            # Parse overall record
-            wins = team.get("wins", team.get("w", 0))
-            losses = team.get("losses", team.get("l", 0))
+            # Parse overall record - support various field naming conventions
+            wins = team.get("wins") or team.get("won") or team.get("w") or 0
+            losses = team.get("losses") or team.get("lost") or team.get("l") or 0
             try:
                 wins = int(wins) if wins is not None else 0
                 losses = int(losses) if losses is not None else 0
@@ -460,31 +460,54 @@ class StandingsCollector:
         teams = []
 
         # Try various response structures
-        # Format 1: { "standings": [...] }
+        # Format 1: { "standings": {...} } - may be nested or flat
         if "standings" in response:
             data = response["standings"]
-            if isinstance(data, list):
+
+            # Format 1a: Nested structure - standings.tournament.league[].division[].team[]
+            # This is the primary StatPal API response format
+            if isinstance(data, dict):
+                tournament = data.get("tournament", {})
+                leagues = tournament.get("league", [])
+
+                if leagues:
+                    # Parse nested league -> division -> team structure
+                    for league in leagues:
+                        conference_name = league.get("name", "")  # e.g., "Eastern Conference"
+                        for division in league.get("division", []):
+                            division_name = division.get("name", "")
+                            for team in division.get("team", []):
+                                # Add conference/division info from parent structure
+                                if "east" in conference_name.lower():
+                                    team["conference"] = "East"
+                                elif "west" in conference_name.lower():
+                                    team["conference"] = "West"
+                                team["division"] = division_name
+                                teams.append(team)
+                else:
+                    # Format 1b: May be keyed by conference (fallback)
+                    for conf_key in ["East", "West", "Eastern", "Western"]:
+                        if conf_key in data:
+                            conf_teams = data[conf_key]
+                            if isinstance(conf_teams, list):
+                                for t in conf_teams:
+                                    t["conference"] = conf_key
+                                teams.extend(conf_teams)
+
+            # Format 1c: Flat list - { "standings": [...] }
+            elif isinstance(data, list):
                 teams.extend(data)
-            elif isinstance(data, dict):
-                # May be keyed by conference
-                for conf_key in ["East", "West", "Eastern", "Western"]:
-                    if conf_key in data:
-                        conf_teams = data[conf_key]
-                        if isinstance(conf_teams, list):
-                            for t in conf_teams:
-                                t["conference"] = conf_key
-                            teams.extend(conf_teams)
 
         # Format 2: { "teams": [...] }
-        if "teams" in response and isinstance(response["teams"], list):
+        if not teams and "teams" in response and isinstance(response["teams"], list):
             teams.extend(response["teams"])
 
         # Format 3: Direct list at root
-        if isinstance(response, list):
+        if not teams and isinstance(response, list):
             teams.extend(response)
 
         # Format 4: Nested in data key
-        if "data" in response:
+        if not teams and "data" in response:
             data = response["data"]
             if isinstance(data, list):
                 teams.extend(data)

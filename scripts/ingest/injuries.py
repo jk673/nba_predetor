@@ -330,6 +330,14 @@ class InjuryIngester:
             )
 
         # Extract injuries from various response formats
+        # Primary format: {"team": {"report": [...]}} - StatPal API structure
+        if "team" in response and isinstance(response["team"], dict):
+            team_data = response["team"]
+            injuries = team_data.get("report", [])
+            if injuries:
+                return injuries
+
+        # Fallback formats for backward compatibility
         injuries = response.get("injuries") or response.get("players") or []
         return injuries
 
@@ -387,8 +395,7 @@ class InjuryIngester:
                         elif action == "updated":
                             stats.injuries_updated += 1
                             logger.info(
-                                f"  UPDATED: {injury_data['player_name']} - "
-                                f"{injury_data['status']}"
+                                f"  UPDATED: {injury_data['player_name']} - {injury_data['status']}"
                             )
 
                     except Exception as e:
@@ -465,9 +472,7 @@ class InjuryIngester:
             # Progress update every 5 teams
             if (i + 1) % 5 == 0:
                 progress_pct = (i + 1) / len(teams) * 100
-                logger.info(
-                    f"Progress: {i + 1}/{len(teams)} teams processed " f"({progress_pct:.0f}%)"
-                )
+                logger.info(f"Progress: {i + 1}/{len(teams)} teams processed ({progress_pct:.0f}%)")
 
         self.stats.log_summary()
         return self.stats
