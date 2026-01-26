@@ -2,6 +2,7 @@
 
 ## Skills
 - StatPal API: '.claude/skills/statpal-api/SKILL.md'
+- NBA API: '.claude/skills/nba-api/SKILL.md'
 
 ## Context / Goal
 - This repo builds an NBA win prediction system.
@@ -221,8 +222,11 @@ atl bos cha chi cle dal den det gs hou ind lac lal mem mia mil min nj no ny okc 
 
 
 ## 현재 실행 계획
-- **PLAN.md**를 참고하세요 (이미 있음 ✅)
-- **PRD**: `PRD.md`
+
 
 ## 현재 까지 구현된 아키텍처
 - ./docs/ARCHITECTURE.md를 참고하세요
+
+## Elo 초기화 정책
+- ./docs/elo-reset-policy.md를 참고하세요
+
