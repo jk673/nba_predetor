@@ -38,6 +38,7 @@ import requests
 from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
+from src.nba_api_client import InjuryClient
 from src.statpal.client import StatPalClient
 from src.teams import TEAM_FULL_NAMES, get_team_abbreviations, get_team_name
 from src.utils.rate_limiter import RateLimiter
@@ -284,6 +285,7 @@ class InjuryIngester:
         use_mock: bool = False,
         notify_webhook: str | None = None,
         rate_limiter: RateLimiter | None = None,
+        source: str = "statpal",
     ):
         """
         Initialize injury ingester.
@@ -294,13 +296,23 @@ class InjuryIngester:
             interval_seconds: Seconds between API calls (default 360 = 6 min)
             use_mock: If True, use mock data instead of API
             notify_webhook: Webhook URL for failure notifications
+            rate_limiter: Optional rate limiter
+            source: Data source - "statpal" or "nba_api"
         """
         self.season = season
         self.dry_run = dry_run
         self.use_mock = use_mock
         self.interval_seconds = interval_seconds
+        self.source = source
 
-        self.client = StatPalClient()
+        # Initialize appropriate client based on source
+        if source == "nba_api":
+            self.injury_client = InjuryClient()
+            self.client = None  # StatPalClient not needed
+        else:
+            self.client = StatPalClient()
+            self.injury_client = None
+
         self.repo = DatabaseRepository() if not dry_run else None
         self.rate_limiter = rate_limiter or RateLimiter(interval_seconds=interval_seconds)
         self.interval_seconds = self.rate_limiter.interval_seconds
@@ -321,6 +333,9 @@ class InjuryIngester:
         """
         if self.use_mock:
             response = generate_mock_injuries(team_abbr)
+        elif self.source == "nba_api":
+            # Use nbainjuries package via InjuryClient
+            return self._fetch_injuries_nba_api(team_abbr)
         else:
             response = retry_with_backoff(
                 self.client.get_injuries_by_abbr,
@@ -349,6 +364,51 @@ class InjuryIngester:
         if isinstance(injuries, dict):
             return [injuries]
         return injuries
+
+    def _fetch_injuries_nba_api(self, team_abbr: str) -> list[dict[str, Any]]:
+        """
+        Fetch injuries for a team using nbainjuries package.
+
+        Args:
+            team_abbr: Team abbreviation
+
+        Returns:
+            List of injury dicts ready for parsing
+
+        Note:
+            nbainjuries doesn't provide player_id, only player_name.
+            The parser needs to handle this (generate ID from name hash).
+        """
+        injuries = retry_with_backoff(
+            self.injury_client.get_team_injuries,
+            args=(team_abbr,),
+            logger=logger,
+        )
+
+        # Transform nbainjuries format to match expected format for parse_injury_data
+        result = []
+        for inj in injuries:
+            # nbainjuries returns: player_name, team_abbr, status, description, injury_date, player_id (None)
+            # We need to handle the missing player_id
+            player_name = inj.get("player_name", "")
+            if not player_name:
+                continue
+
+            # Generate a stable player_id from player_name hash if not provided
+            player_id = inj.get("player_id")
+            if player_id is None:
+                # Create deterministic ID from player name hash
+                player_id = abs(hash(player_name.lower().strip())) % 1_000_000_000
+
+            result.append({
+                "player_id": player_id,
+                "player_name": player_name,
+                "status": inj.get("status", "Sidelined"),
+                "description": inj.get("description"),
+                "date": inj.get("injury_date").strftime("%Y-%m-%d") if inj.get("injury_date") else None,
+            })
+
+        return result
 
     def _ingest_team(self, team_abbr: str) -> TeamIngestionStats:
         """
@@ -520,7 +580,7 @@ class InjuryIngester:
 
 def main():
     """Main entry point for injury ingestion CLI."""
-    parser = argparse.ArgumentParser(description="Ingest NBA injury reports from StatPal API")
+    parser = argparse.ArgumentParser(description="Ingest NBA injury reports from StatPal API or nba_api")
     parser.add_argument(
         "--season",
         type=int,
@@ -554,6 +614,12 @@ def main():
         action="store_true",
         help="Enable verbose logging",
     )
+    parser.add_argument(
+        "--source",
+        choices=["statpal", "nba_api"],
+        default="statpal",
+        help="Data source (default: statpal). nba_api uses nbainjuries package (requires Java 8+)",
+    )
 
     args = parser.parse_args()
 
@@ -564,6 +630,7 @@ def main():
     logger.info("NBA INJURY REPORT INGESTION")
     logger.info(f"Timestamp: {datetime.now().isoformat()}")
     logger.info(f"Season: {args.season}")
+    logger.info(f"Source: {args.source}")
     logger.info("=" * 60)
 
     ingester = InjuryIngester(
@@ -571,6 +638,7 @@ def main():
         dry_run=args.dry_run,
         interval_seconds=args.interval_seconds,
         use_mock=args.mock,
+        source=args.source,
     )
 
     try:

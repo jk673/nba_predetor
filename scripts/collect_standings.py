@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Team standings and performance collection from StatPal API.
+Team standings and performance collection from StatPal API or nba_api.
 
 This script collects current NBA team standings including:
 - Overall and conference rankings
@@ -17,7 +17,7 @@ Acceptance Criteria:
 - [T6] Daily upsert without duplicate inserts
 
 Usage:
-    python -m scripts.collect_standings [--dry-run] [--notify-on-failure]
+    python -m scripts.collect_standings [--dry-run] [--notify-on-failure] [--source {statpal,nba_api}]
 
 Schedule:
     Designed to run daily once via GitHub Actions cron job.
@@ -37,6 +37,7 @@ import requests
 from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
+from src.nba_api_client import NbaApiClient
 from src.statpal.client import StatPalClient
 from src.utils.rate_limiter import RateLimiter
 from src.utils.retry import retry_with_backoff
@@ -326,6 +327,7 @@ class StandingsCollector:
         notify_webhook: str | None = None,
         use_mock: bool = False,
         rate_limiter: RateLimiter | None = None,
+        source: str = "statpal",
     ):
         """
         Initialize the standings collector.
@@ -334,8 +336,14 @@ class StandingsCollector:
             dry_run: If True, don't write to database
             notify_webhook: Webhook URL for failure notifications
             use_mock: If True, use mock data instead of API (for testing)
+            rate_limiter: Optional rate limiter for API calls
+            source: Data source - "statpal" or "nba_api"
         """
-        self.client = StatPalClient()
+        self.source = source.lower()
+        if self.source == "nba_api":
+            self.client = NbaApiClient(rate_limit_seconds=0.6)
+        else:
+            self.client = StatPalClient()
         self.repo = DatabaseRepository() if not dry_run else None
         self.dry_run = dry_run
         self.use_mock = use_mock
@@ -600,6 +608,63 @@ class StandingsCollector:
 
         return teams
 
+    def _process_nba_api_standings(self, standings: list[dict]) -> list[dict]:
+        """
+        Process standings data from nba_api into database format.
+
+        Args:
+            standings: List of standings dicts from NbaApiClient.get_standings()
+
+        Returns:
+            List of dicts ready for database upsert
+        """
+        results = []
+
+        for rank, standing in enumerate(standings, start=1):
+            # Get team abbreviation and resolve to internal team ID
+            team_abbr = standing.get("team_abbr", "")
+            internal_team_id = self._resolve_team_id(team_abbr)
+
+            if internal_team_id is None:
+                logger.warning(f"Could not resolve internal team ID for abbr={team_abbr}")
+                self.stats.validation_errors += 1
+                continue
+
+            # Normalize conference
+            conference = standing.get("conference", "")
+            if conference not in ("East", "West"):
+                conference = normalize_conference(conference)
+
+            results.append({
+                "team_id": internal_team_id,
+                "season": standing.get("season", self.season),
+                "date": self.snapshot_date,
+                "snapshot_date": self.snapshot_date,
+                "rank_overall": standing.get("rank_overall", rank),
+                "rank_conference": standing.get("rank_conference"),
+                "conference": conference,
+                "division": standing.get("division"),
+                "wins": standing.get("wins", 0),
+                "losses": standing.get("losses", 0),
+                "win_pct": standing.get("win_pct", 0.0),
+                "games_behind": standing.get("games_behind"),
+                "home_record": standing.get("home_record"),
+                "away_record": standing.get("away_record"),
+                "home_wins": standing.get("home_wins", 0),
+                "home_losses": standing.get("home_losses", 0),
+                "away_wins": standing.get("away_wins", 0),
+                "away_losses": standing.get("away_losses", 0),
+                "conference_record": None,  # Not provided by nba_api
+                "division_record": None,  # Not provided by nba_api
+                "streak": standing.get("streak"),
+                "streak_type": standing.get("streak_type"),
+                "streak_length": standing.get("streak_length", 0),
+                "last_10_wins": standing.get("last_10_wins", 0),
+                "last_10_losses": standing.get("last_10_losses", 0),
+            })
+
+        return results
+
     def _should_upsert(self, standing_data: dict) -> tuple[bool, str]:
         """
         Determine if a standing should be upserted.
@@ -650,6 +715,69 @@ class StandingsCollector:
 
         return False, "skip"
 
+    def _upsert_standings(self, processed_standings: list[dict]) -> CollectionStats:
+        """
+        Upsert processed standings data to the database.
+
+        Args:
+            processed_standings: List of standing dicts ready for DB upsert
+
+        Returns:
+            CollectionStats with summary
+        """
+        # Validate team count
+        if len(processed_standings) != EXPECTED_TEAM_COUNT:
+            logger.warning(
+                f"Team count mismatch: expected {EXPECTED_TEAM_COUNT}, got {len(processed_standings)}"
+            )
+            if len(processed_standings) == 0:
+                raise ValueError("No teams to process")
+
+        for standing_data in processed_standings:
+            # Validate (T5)
+            validation_errors = self._validate_team_data(standing_data)
+            if validation_errors:
+                for error in validation_errors:
+                    logger.warning(
+                        f"Validation error for team {standing_data.get('team_id')}: {error}"
+                    )
+                    self.stats.error_details.append(error)
+                self.stats.validation_errors += 1
+                continue
+
+            # Determine action
+            should_upsert, action = self._should_upsert(standing_data)
+
+            if not should_upsert:
+                self.stats.teams_skipped += 1
+                continue
+
+            # Perform upsert (T6)
+            if not self.dry_run and self.repo:
+                try:
+                    retry_with_backoff(
+                        self.repo.upsert_standing,
+                        args=(standing_data,),
+                        logger=logger,
+                    )
+                except Exception as e:
+                    logger.error(
+                        f"Failed to upsert standing for team {standing_data['team_id']}: {e}"
+                    )
+                    self.stats.errors += 1
+                    self.stats.error_details.append(f"Upsert error: {str(e)[:100]}")
+                    continue
+
+            if action == "insert":
+                self.stats.teams_inserted += 1
+                logger.debug(f"INSERT: team_id={standing_data['team_id']}")
+            elif action == "update":
+                self.stats.teams_updated += 1
+                logger.debug(f"UPDATE: team_id={standing_data['team_id']}")
+
+        self.stats.log_summary()
+        return self.stats
+
     def collect(self) -> CollectionStats:
         """
         Collect and store current NBA standings.
@@ -659,6 +787,7 @@ class StandingsCollector:
         """
         logger.info(f"Starting standings collection for season {self.season}")
         logger.info(f"Snapshot date: {self.snapshot_date}")
+        logger.info(f"Data source: {self.source}")
 
         if self.dry_run:
             logger.info("[DRY-RUN MODE] No database changes will be made")
@@ -671,6 +800,23 @@ class StandingsCollector:
             if self.use_mock:
                 logger.info("Generating mock standings data...")
                 response = generate_mock_standings()
+                # Extract teams from mock response
+                teams = self._extract_teams_from_response(response)
+                self.stats.teams_fetched = len(teams)
+            elif self.source == "nba_api":
+                logger.info("Fetching standings from nba_api...")
+                # NbaApiClient.get_standings() returns list of dicts directly
+                nba_api_standings = retry_with_backoff(
+                    self.client.get_standings,
+                    kwargs={"season": self.season},
+                    logger=logger,
+                )
+                self.stats.teams_fetched = len(nba_api_standings)
+                logger.info(f"Found {len(nba_api_standings)} teams from nba_api")
+
+                # Process nba_api data directly (different flow)
+                processed_standings = self._process_nba_api_standings(nba_api_standings)
+                return self._upsert_standings(processed_standings)
             else:
                 logger.info("Fetching standings from StatPal API...")
                 if self.rate_limiter:
@@ -683,10 +829,9 @@ class StandingsCollector:
                     kwargs={"use_cache": False},
                     logger=logger,
                 )
-
-            # Extract teams from response
-            teams = self._extract_teams_from_response(response)
-            self.stats.teams_fetched = len(teams)
+                # Extract teams from StatPal response
+                teams = self._extract_teams_from_response(response)
+                self.stats.teams_fetched = len(teams)
 
             logger.info(f"Found {len(teams)} teams in response")
 
@@ -802,7 +947,9 @@ class StandingsCollector:
 
 def main():
     """Main entry point for standings collection script."""
-    parser = argparse.ArgumentParser(description="Collect NBA team standings from StatPal API")
+    parser = argparse.ArgumentParser(
+        description="Collect NBA team standings from StatPal API or nba_api"
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -824,6 +971,12 @@ def main():
         action="store_true",
         help="Enable verbose logging",
     )
+    parser.add_argument(
+        "--source",
+        choices=["statpal", "nba_api"],
+        default="statpal",
+        help="Data source to use: 'statpal' (default) or 'nba_api'",
+    )
 
     args = parser.parse_args()
 
@@ -833,11 +986,13 @@ def main():
     logger.info("=" * 60)
     logger.info("NBA STANDINGS COLLECTION")
     logger.info(f"Timestamp: {datetime.now().isoformat()}")
+    logger.info(f"Data source: {args.source}")
     logger.info("=" * 60)
 
     collector = StandingsCollector(
         dry_run=args.dry_run,
         use_mock=args.mock,
+        source=args.source,
     )
 
     try:

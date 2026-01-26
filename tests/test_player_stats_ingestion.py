@@ -23,7 +23,9 @@ from scripts.ingest.player_stats import (
 )
 from src.db.repository import DatabaseRepository
 from src.features.player_stats import get_default_season
+from src.nba_api_client import NbaApiClient
 from src.statpal.client import (
+    StatPalClient,
     parse_game_stats,
     parse_player_identity,
     parse_shooting_stats,
@@ -1608,6 +1610,311 @@ class TestVerifyCollection:
 
         for scorer in top_scorers:
             assert scorer.ppg is not None, "Top scorer should have PPG populated"
+
+
+# =============================================================================
+# Tests for nba_api Source
+# =============================================================================
+
+
+def _create_nba_api_mock_player_stats(num_players: int = 45, season: int | None = None) -> list[dict]:
+    """
+    Create mock player stats data matching nba_api response format.
+
+    Args:
+        num_players: Number of players to generate (default 45 = 3 teams * 15)
+        season: Optional season override
+
+    Returns:
+        List of player stats dicts matching NbaApiClient.get_all_player_stats() format
+    """
+    teams = ["atl", "bos", "bkn", "cha", "chi", "cle", "dal", "den", "det", "gsw",
+             "hou", "ind", "lac", "lal", "mem", "mia", "mil", "min", "nop", "nyk",
+             "okc", "orl", "phi", "phx", "por", "sac", "sas", "tor", "uta", "was"]
+
+    players = []
+    for i in range(num_players):
+        team_idx = i % len(teams)
+        player_data = {
+            "player_id": str(1000 + i),
+            "player_name": f"Player {i + 1}",
+            "team_abbr": teams[team_idx],
+            "games_played": 40 + (i % 20),
+            "ppg": round(8.0 + (i % 15) * 1.5, 1),
+            "apg": round(1.5 + (i % 10) * 0.5, 1),
+            "rpg": round(3.0 + (i % 12) * 0.4, 1),
+            "mpg": round(20.0 + (i % 15), 1),
+            "fg_pct": round(0.40 + (i % 10) * 0.01, 3),
+            "three_p_pct": round(0.30 + (i % 8) * 0.01, 3),
+            "ft_pct": round(0.70 + (i % 10) * 0.02, 3),
+            "spg": round(0.5 + (i % 5) * 0.2, 1),
+            "bpg": round(0.3 + (i % 5) * 0.15, 1),
+            "topg": round(1.0 + (i % 5) * 0.3, 1),
+        }
+        if season is not None:
+            player_data["season"] = season
+        players.append(player_data)
+
+    return players
+
+
+class TestNbaApiSource:
+    """Tests for nba_api data source in PlayerStatsIngester."""
+
+    def test_source_nba_api_creates_correct_client(self):
+        """Test that source='nba_api' creates NbaApiClient."""
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=True,
+            source="nba_api",
+        )
+
+        assert isinstance(ingester.client, NbaApiClient)
+        assert ingester.source == "nba_api"
+
+    def test_source_statpal_creates_statpal_client(self):
+        """Test that source='statpal' creates StatPalClient."""
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=True,
+            source="statpal",
+        )
+
+        assert isinstance(ingester.client, StatPalClient)
+        assert ingester.source == "statpal"
+
+    def test_source_default_is_statpal(self):
+        """Test that default source is 'statpal'."""
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=True,
+        )
+
+        assert isinstance(ingester.client, StatPalClient)
+        assert ingester.source == "statpal"
+
+    def test_nba_api_all_players_fetched(self):
+        """Test that nba_api fetches all players in single API call."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+        mock_stats = _create_nba_api_mock_player_stats(num_players=45)
+
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=False,
+            source="nba_api",
+        )
+        ingester.repo = repo
+
+        with patch.object(ingester.client, "get_all_player_stats", return_value=mock_stats):
+            stats = ingester.ingest_all()
+
+        assert stats.total_players_fetched == 45
+        assert stats.total_errors == 0
+
+        # Verify all players stored in database
+        total_in_db = repo.count_player_season_stats(season=2025)
+        assert total_in_db == 45
+
+    def test_nba_api_stats_fields_populated(self):
+        """Test that all stats fields are correctly populated."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+        mock_stats = _create_nba_api_mock_player_stats(num_players=1)
+
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=False,
+            source="nba_api",
+        )
+        ingester.repo = repo
+
+        with patch.object(ingester.client, "get_all_player_stats", return_value=mock_stats):
+            ingester.ingest_all()
+
+        # Get the stored player
+        player = repo.get_player_season_stats(int(mock_stats[0]["player_id"]), 2025)
+
+        assert player is not None
+        assert player.player_name == "Player 1"
+        assert player.ppg == mock_stats[0]["ppg"]
+        assert player.apg == mock_stats[0]["apg"]
+        assert player.rpg == mock_stats[0]["rpg"]
+        assert player.mpg == mock_stats[0]["mpg"]
+        assert player.fg_pct == mock_stats[0]["fg_pct"]
+        assert player.three_p_pct == mock_stats[0]["three_p_pct"]
+
+    def test_nba_api_upsert_no_duplicates(self):
+        """Test that running twice doesn't create duplicates."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+        mock_stats = _create_nba_api_mock_player_stats(num_players=10)
+
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=False,
+            source="nba_api",
+        )
+        ingester.repo = repo
+
+        # First run - should insert
+        with patch.object(ingester.client, "get_all_player_stats", return_value=mock_stats):
+            stats1 = ingester.ingest_all()
+
+        assert stats1.total_players_inserted == 10
+        assert stats1.total_players_no_change == 0
+
+        # Reset stats for second run
+        ingester.stats = IngestionStats()
+
+        # Second run with same data - should NOT insert new records
+        with patch.object(ingester.client, "get_all_player_stats", return_value=mock_stats):
+            stats2 = ingester.ingest_all()
+
+        # No new inserts (either updated or no_change is acceptable)
+        assert stats2.total_players_inserted == 0
+        # All should be either updated or no_change
+        assert stats2.total_players_updated + stats2.total_players_no_change == 10
+
+        # Key invariant: Total in DB should still be 10 (no duplicates)
+        total_in_db = repo.count_player_season_stats(season=2025)
+        assert total_in_db == 10
+
+    def test_nba_api_updates_changed_stats(self):
+        """Test that changed stats trigger an update."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+        mock_stats = _create_nba_api_mock_player_stats(num_players=1)
+
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=False,
+            source="nba_api",
+        )
+        ingester.repo = repo
+
+        # First run
+        with patch.object(ingester.client, "get_all_player_stats", return_value=mock_stats):
+            stats1 = ingester.ingest_all()
+
+        assert stats1.total_players_inserted == 1
+
+        # Reset stats
+        ingester.stats = IngestionStats()
+
+        # Update stats (increase PPG)
+        mock_stats[0]["ppg"] = 30.0
+
+        with patch.object(ingester.client, "get_all_player_stats", return_value=mock_stats):
+            stats2 = ingester.ingest_all()
+
+        assert stats2.total_players_updated == 1
+        assert stats2.total_players_inserted == 0
+
+        # Verify new PPG in database
+        player = repo.get_player_season_stats(int(mock_stats[0]["player_id"]), 2025)
+        assert player.ppg == 30.0
+
+    def test_nba_api_dry_run_mode(self):
+        """Test that dry-run mode doesn't write to database."""
+        mock_stats = _create_nba_api_mock_player_stats(num_players=10)
+
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=True,
+            source="nba_api",
+        )
+
+        with patch.object(ingester.client, "get_all_player_stats", return_value=mock_stats):
+            stats = ingester.ingest_all()
+
+        # Should count as inserted in dry-run mode
+        assert stats.total_players_fetched == 10
+        assert stats.total_players_inserted == 10
+        assert stats.total_errors == 0
+
+        # But repo should be None (no DB operations)
+        assert ingester.repo is None
+
+    def test_nba_api_handles_api_error(self):
+        """Test that API errors are handled gracefully."""
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=True,
+            source="nba_api",
+        )
+
+        with patch.object(
+            ingester.client,
+            "get_all_player_stats",
+            side_effect=Exception("API Error")
+        ):
+            stats = ingester.ingest_all()
+
+        assert stats.total_errors >= 1
+        assert "nba_api error" in stats.error_details[0]
+
+    def test_nba_api_tracks_teams_count(self):
+        """Test that teams count is correctly tracked from players."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+        # Create 30 players, 1 per team (will use first 30 teams cyclically)
+        mock_stats = _create_nba_api_mock_player_stats(num_players=30)
+
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=False,
+            source="nba_api",
+        )
+        ingester.repo = repo
+
+        with patch.object(ingester.client, "get_all_player_stats", return_value=mock_stats):
+            stats = ingester.ingest_all()
+
+        # All 30 teams should be counted (each player has unique team)
+        assert stats.total_teams == 30
+
+    def test_nba_api_skips_players_without_name(self):
+        """Test that players without names are skipped."""
+        repo = DatabaseRepository("sqlite:///:memory:")
+        mock_stats = _create_nba_api_mock_player_stats(num_players=3)
+        # Remove name from one player
+        mock_stats[1]["player_name"] = ""
+
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=False,
+            source="nba_api",
+        )
+        ingester.repo = repo
+
+        with patch.object(ingester.client, "get_all_player_stats", return_value=mock_stats):
+            stats = ingester.ingest_all()
+
+        # 2 players should be inserted (one skipped due to no name)
+        assert stats.total_players_inserted == 2
+        assert stats.total_errors == 1
+
+        total_in_db = repo.count_player_season_stats(season=2025)
+        assert total_in_db == 2
+
+    def test_nba_api_single_call_vs_statpal_30_calls(self):
+        """Test that nba_api uses single API call vs statpal's 30 calls."""
+        mock_stats = _create_nba_api_mock_player_stats(num_players=45)
+
+        ingester = PlayerStatsIngester(
+            season=2025,
+            dry_run=True,
+            source="nba_api",
+        )
+
+        call_count = 0
+
+        def track_calls(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            return mock_stats
+
+        with patch.object(ingester.client, "get_all_player_stats", side_effect=track_calls):
+            ingester.ingest_all()
+
+        # nba_api should use exactly 1 call for all players
+        assert call_count == 1
 
 
 @pytest.mark.integration
