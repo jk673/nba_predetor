@@ -8,6 +8,13 @@ source .venv/bin/activate
 pip install -e .[dev]
 ```
 
+Optional extras:
+
+```bash
+pip install -e .[dev,injuries]  # nbainjuries-based injury ingestion (requires Java 8+)
+pip install nba_api            # standings via nba_api (--source nba_api)
+```
+
 ## Configure environment
 
 Create a `.env` file with at least:
@@ -21,8 +28,9 @@ Optional:
 
 ```bash
 STATPAL_BASE_URL=https://api.statpal.com
-SLACK_WEBHOOK_URL=optional_webhook
 SEASON=2024
+MODEL_TYPE=lightgbm
+USE_RESIDUAL_CORRECTION=true
 ```
 
 ## Basic usage
@@ -33,9 +41,17 @@ SEASON=2024
 python -m scripts.backfill_schedule --season 2024
 python -m scripts.collect_daily --days 7
 python -m scripts.collect_standings
+python -m scripts.collect_standings --source nba_api
 python -m scripts.ingest.players
 python -m scripts.ingest.player_stats
 python -m scripts.ingest.injuries
+```
+
+### 1b) Initialize or backfill Elo
+
+```bash
+python -m scripts.init_elo --season 2024
+python -m scripts.backfill_elo --season 2024
 ```
 
 ### 2) Predict tomorrow's games
@@ -61,6 +77,7 @@ python -m scripts.validate_daily --date 2025-01-15 --expected-games 10
 ```
 src/
   statpal/      API client (caching, retry, backoff)
+  nba_api_client/  nba_api + nbainjuries adapters (optional sources)
   db/           Database (SQLAlchemy ORM + repository)
   elo/          Elo rating system (P0 calculation)
   features/     Feature extractors
