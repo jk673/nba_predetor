@@ -118,6 +118,33 @@ def mock_sleep():
         yield mock
 
 
+@pytest.fixture
+def mock_validation():
+    """Mock validation to avoid real API calls and DB initialization.
+
+    This prevents run_all() from triggering fetch_expected_game_count()
+    and MainValidator which would make real HTTP requests.
+    """
+    from scripts.daily_automated_collection import ValidationSummary
+
+    mock_summary = ValidationSummary(
+        success=True,
+        overall_status="pass",
+        checks_passed=4,
+        checks_warned=0,
+        checks_failed=0,
+        total_checks=4,
+        alerts_triggered=0,
+        reports={},
+    )
+
+    with patch(
+        "scripts.daily_automated_collection.DailyCollectionOrchestrator.run_validation"
+    ) as mock_method:
+        mock_method.return_value = mock_summary
+        yield mock_method
+
+
 # ============================================================================
 # B-1: Daily Automated Collection Script Tests (NBA11-238)
 # ============================================================================
@@ -350,7 +377,7 @@ class TestManualExecution:
             pytest.fail(f"Failed to import DailyCollectionOrchestrator: {e}")
 
     def test_b_2_1_dry_run_completes_without_error(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """[B-2-1] Verify dry-run mode completes without error.
 
@@ -373,7 +400,7 @@ class TestManualExecution:
         )
 
     def test_b_2_1_main_returns_zero_on_success(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """[B-2-1] Verify main() returns exit code 0 on success.
 
@@ -429,7 +456,7 @@ class TestPhaseExecution:
                 pytest.fail(f"Failed to import {class_name} from {module_name}: {e}")
 
     def test_b_2_2_orchestrator_executes_all_phases(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """[B-2-2] Verify orchestrator executes all 5 collection phases.
 
@@ -458,7 +485,7 @@ class TestPhaseExecution:
             assert phase in actual_phases, f"Phase '{phase}' was not executed"
 
     def test_b_2_2_phases_execute_in_correct_order(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """[B-2-2] Verify phases execute in the expected order.
 
@@ -483,7 +510,7 @@ class TestPhaseExecution:
         )
 
     def test_b_2_2_each_phase_records_timing(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """[B-2-2] Verify each phase records start/end time.
 
@@ -546,7 +573,7 @@ class TestLoggingOutput:
         )
 
     def test_b_2_3_log_includes_phase_context(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, caplog
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation, caplog
     ):
         """[B-2-3] Verify logs include phase context.
 
@@ -586,7 +613,7 @@ class TestLoggingOutput:
             orchestrator.logger.propagate = original_propagate
 
     def test_b_2_3_summary_includes_stats_json(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, caplog
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation, caplog
     ):
         """[B-2-3] Verify summary includes JSON statistics.
 
@@ -735,7 +762,7 @@ class TestPartialFailureRecovery:
     """Test suite for partial failure recovery (B-2-5)."""
 
     def test_b_2_5_continues_after_phase_failure(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """[B-2-5] Verify collection continues after phase failure.
 
@@ -776,7 +803,7 @@ class TestPartialFailureRecovery:
             )
 
     def test_b_2_5_records_all_failure_details(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """[B-2-5] Verify failure details are recorded.
 
@@ -805,7 +832,7 @@ class TestPartialFailureRecovery:
         assert error_msg in stats_result.error_message
 
     def test_b_2_5_summary_lists_all_failed_phases(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """[B-2-5] Verify summary lists all failed phases.
 
@@ -833,7 +860,7 @@ class TestPartialFailureRecovery:
         assert len(summary.failed_phases) == 2
 
     def test_b_2_5_exit_code_one_on_any_failure(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """[B-2-5] Verify exit code is 1 if any phase fails.
 
@@ -851,7 +878,7 @@ class TestPartialFailureRecovery:
         assert exit_code == 1, f"Expected exit code 1 on failure, got {exit_code}"
 
     def test_b_2_5_keyboard_interrupt_exits_gracefully(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """[B-2-5] Verify KeyboardInterrupt is handled gracefully.
 
@@ -872,7 +899,7 @@ class TestWebhookNotification:
     """Test suite for failure notification verification."""
 
     def test_webhook_triggered_on_failure(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """Verify webhook notification is sent on failure.
 
@@ -906,7 +933,7 @@ class TestWebhookNotification:
             assert "Daily Collection" in call_kwargs["json"]["text"]
 
     def test_no_webhook_when_no_url_configured(
-        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep
+        self, mock_db_repository, mock_rate_limiter, mock_collectors, mock_sleep, mock_validation
     ):
         """Verify no webhook call when URL not configured.
 
@@ -939,7 +966,9 @@ class TestWebhookNotification:
 class TestRateLimiterIntegration:
     """Test suite for rate limiter behavior."""
 
-    def test_rate_limiter_shared_across_phases(self, mock_db_repository, mock_collectors, mock_sleep):
+    def test_rate_limiter_shared_across_phases(
+        self, mock_db_repository, mock_collectors, mock_sleep, mock_validation
+    ):
         """Verify single rate limiter is shared across all phases.
 
         Criteria: Same rate limiter instance is passed to all collectors.
