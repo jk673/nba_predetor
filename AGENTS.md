@@ -13,7 +13,7 @@ Elo 레이팅 시스템과 ML 모델을 결합한 하이브리드 접근 방식�
 - **설정 관리**: dataclasses, Pydantic
 - **API 서버**: FastAPI (uvicorn)
 - **UI**: Streamlit
-- **외부 API**: StatPal (NBA 통계)
+- **외부 API**: nba_api, nbainjuries (NBA 통계 및 부상 정보)
 - **마이그레이션**: Alembic
 
 ## 디렉토리 구조
@@ -125,7 +125,7 @@ tests/
 
 1. **API 키/시크릿**
    - 하드코딩된 API 키 절대 금지
-   - 환경 변수 사용 (`STATPAL_API_KEY` 등)
+   - 환경 변수 사용 (필요한 경우)
 
 2. **SQL Injection**
    - SQLAlchemy ORM 또는 파라미터 바인딩 사용
@@ -137,9 +137,9 @@ tests/
 
 ### 데이터 수집 (Ingestion)
 
-- Raw API 응답은 `data/raw/`에 JSON으로 캐싱 (gitignored)
+- Raw API 응답은 `cache/nba_api/`에 JSON으로 캐싱 (gitignored)
 - 결정론적 processed 데이터셋은 `data/processed/`에 저장
-- StatPal API 스펙: `STATPAL_API.md` 및 `STATPAL_API/` 폴더 참조
+- nba_api 사용법: `.claude/skills/nba-api/SKILL.md` 참조
 
 ### 분할 전략 (필수)
 
@@ -173,9 +173,9 @@ train, test = train_test_split(df, random_state=42)  # 시간 누수!
 ## 디렉토리별 주의사항
 
 ### `src/ingest/`
-- Rate limiting 준수 (StatPal: Live 15초, 기타 시간당 ~10회)
+- Rate limiting 준수 (nba_api: 기본 0.6초 간격)
 - 429 에러 시 exponential backoff 적용
-- 캐싱 로직 검토
+- 캐싱 로직 검토 (cache/nba_api/ 디렉토리)
 
 ### `src/features/`
 - 피처 계산 시점 확인 (미래 데이터 사용 금지)
@@ -257,19 +257,19 @@ chore: 빌드/설정 변경
 
 ---
 
-## StatPal API 참조
+## nba_api 참조
 
 API 사용 시 아래 문서 확인 필수:
-- `STATPAL_API.md` (루트)
-- `STATPAL_API/Quick_Start_Guide/`
-- `STATPAL_API/Features_Included/`
+- `.claude/skills/nba-api/SKILL.md` (상세 사용법)
+- `src/nba_api_client/client.py` (클라이언트 구현)
 
-### 주요 엔드포인트
+### 주요 기능
 
-| 기능 | Endpoint | 업데이트 주기 |
-|------|----------|--------------|
-| 라이브 스코어 | `/livescores` | 15초 |
-| 일별 경기 | `/daily/{d-7~d7}` | 12시간 |
-| 시즌 스케줄 | `/season-schedule` | 1시간 |
-| 팀 스탯 | `/team-stats/{team_abbr}` | 1시간 |
-| 부상 정보 | `/injuries/{team_abbr}` | 1시간 |
+| 기능 | 메서드 | 비고 |
+|------|--------|------|
+| 일별 경기 | `get_games_for_date()` | ScoreboardV2 사용 |
+| 시즌 스케줄 | `get_season_games()` | LeagueGameLog 사용 |
+| 팀 로스터 | `get_team_roster()` | CommonTeamRoster 사용 |
+| 선수 스탯 | `get_all_player_stats()` | LeagueLeaders 사용 |
+| 순위 | `get_standings()` | LeagueStandingsV3 사용 |
+| 부상 정보 | `InjuryClient.get_team_injuries()` | nbainjuries 패키지 (Java 필요) |

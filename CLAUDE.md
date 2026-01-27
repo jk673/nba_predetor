@@ -210,8 +210,9 @@ When I ask you to implement something:
 5) Summarize changes + how to verify.
 
 ## Safety / Guardrails
-- If a command might take >10 minutes (large training), ask me before running it.
-- If you are unsure about project conventions, inspect existing files first and follow them.
+Never run destructive commands (rm -rf, deleting data/) unless I explicitly ask.
+If a command might take >10 minutes (large training), ask me before running it.
+If you are unsure about project conventions, inspect existing files first and follow them.
 
 ## Handy References
 - See @README for project overview.

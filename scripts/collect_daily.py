@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Incremental daily match results collection from StatPal API.
+Incremental daily match results collection from nba_api.
 
-This script collects match results from the past 7 days (d-1 to d-7)
+This script collects match results from the past 7 days
 and upserts them into the database. Only newly finished games are
 inserted or updated.
 
@@ -24,15 +24,15 @@ import logging
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Dict, Optional, cast
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, Optional
 
 import requests
 from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
-from src.statpal.client import StatPalClient
-from src.utils.hashing import generate_deterministic_id, generate_game_id
+from src.nba_api_client import NbaApiClient
+from src.nba_api_client.team_mapper import get_team_mapper
 from src.utils.rate_limiter import RateLimiter
 from src.utils.retry import retry_with_backoff
 from src.validation.data_validator import run_validation
@@ -139,16 +139,6 @@ def is_game_finished(status: str) -> bool:
     return normalized in ("Finished", "After Over Time")
 
 
-def parse_score(score_value: str | None) -> int | None:
-    """Parse score from API response."""
-    if score_value is None or score_value == "" or score_value == "-":
-        return None
-    try:
-        return int(score_value)
-    except (ValueError, TypeError):
-        return None
-
-
 def get_season_from_date(game_date: datetime) -> int:
     """Determine NBA season from game date."""
     if game_date.month >= 10:
@@ -159,9 +149,6 @@ def get_season_from_date(game_date: datetime) -> int:
 
 class DailyCollector:
     """Handles incremental daily collection of match results."""
-
-    # Day offset range for collection
-    DAY_OFFSETS = ["d-1", "d-2", "d-3", "d-4", "d-5", "d-6", "d-7"]
 
     def __init__(
         self,
@@ -177,8 +164,9 @@ class DailyCollector:
             dry_run: If True, don't write to database
             notify_webhook: Webhook URL for failure notifications
             days: Number of days to look back (1-7, default 7)
+            rate_limiter: Optional rate limiter for API calls
         """
-        self.client = StatPalClient()
+        self.client = NbaApiClient()
         self.repo = DatabaseRepository() if not dry_run else None
         self.dry_run = dry_run
         self.notify_webhook = notify_webhook or os.getenv("SLACK_WEBHOOK_URL")
@@ -188,103 +176,46 @@ class DailyCollector:
         self.stats = CollectionStats()
         self._notification_sent = False  # Prevent duplicate notifications
 
-    def _get_day_offsets(self) -> list[str]:
-        """Get the list of day offsets to process based on configured days."""
-        return [f"d-{i}" for i in range(1, self.days + 1)]
+        # Team ID mapping: NBA API ID -> internal DB ID
+        self._team_mapper = get_team_mapper()
+        self._nba_id_to_internal_id: dict[int, int] = {}
 
-    def _parse_match(self, match: Dict, _day_offset: str) -> Optional[Dict]:
+    def _resolve_internal_team_id(self, nba_team_id: int) -> int | None:
         """
-        Parse a match from API response into game record format.
+        Map NBA API team ID to internal database team ID.
 
         Args:
-            match: Raw match data from API
-            day_offset: The day offset this match was fetched from
+            nba_team_id: NBA API team ID (e.g., 1610612738 for Boston)
 
         Returns:
-            Parsed game data dict or None if invalid
+            Internal database team ID (teams.id), or None if not found
         """
+        # Check cache first
+        if nba_team_id in self._nba_id_to_internal_id:
+            return self._nba_id_to_internal_id[nba_team_id]
+
         try:
-            home = match.get("home", {})
-            away = match.get("away", {})
+            # Convert NBA API ID to abbreviation
+            abbr = self._team_mapper.nba_id_to_abbr(nba_team_id)
 
-            home_name = home.get("name")
-            away_name = away.get("name")
+            # Look up internal team by abbreviation
+            if self.repo:
+                team = self.repo.get_team_by_abbreviation(abbr)
+                if team:
+                    self._nba_id_to_internal_id[nba_team_id] = team.id
+                    return team.id
 
-            if not home_name or not away_name:
-                logger.warning(f"Missing team names in match: {match.get('match_id', 'unknown')}")
-                return None
-
-            # Parse date
-            date_str = match.get("date", "")
-            time_str = match.get("time", "00:00")
-
-            try:
-                for fmt in ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"]:
-                    try:
-                        game_date = datetime.strptime(f"{date_str} {time_str}", f"{fmt} %H:%M")
-                        break
-                    except ValueError:
-                        continue
-                else:
-                    game_date = datetime.strptime(date_str, "%Y-%m-%d")
-            except ValueError as e:
-                logger.warning(f"Failed to parse date {date_str}: {e}")
-                return None
-
-            # Generate deterministic game_id from match_id or create from date+teams
-            match_id = match.get("match_id") or match.get("id")
-            game_id = generate_game_id(
-                date_str=date_str,
-                home_team=home_name,
-                away_team=away_name,
-                match_id=match_id,
-            )
-
-            # Parse status
-            raw_status = match.get("status", "")
-            status = normalize_status(raw_status)
-
-            # Parse scores
-            home_score = parse_score(home.get("totalscore"))
-            away_score = parse_score(away.get("totalscore"))
-
-            # Get team IDs
-            home_team_id = self._ensure_team_exists(home_name, home.get("id"))
-            away_team_id = self._ensure_team_exists(away_name, away.get("id"))
-
-            return {
-                "game_id": game_id,
-                "home_team_id": home_team_id,
-                "away_team_id": away_team_id,
-                "game_date": game_date.date(),
-                "season": get_season_from_date(game_date),
-                "home_team_score": home_score,
-                "away_team_score": away_score,
-                "status": status,
-                "is_completed": is_game_finished(status),
-                "venue": match.get("venue") or match.get("stadium"),
-            }
-
-        except Exception as e:
-            logger.error(f"Error parsing match: {e}")
-            self.stats.errors += 1
+            logger.warning(f"Could not find internal team for NBA ID {nba_team_id} (abbr={abbr})")
             return None
 
-    def _ensure_team_exists(self, team_name: str, team_api_id: str | None = None) -> int:
-        """Ensure team exists in database and return its ID."""
-        team_id = str(team_api_id) if team_api_id else team_name[:3].lower()
+        except ValueError as e:
+            logger.warning(f"Unknown NBA team ID {nba_team_id}: {e}")
+            return None
 
-        if self.repo:
-            existing = self.repo.get_team(team_id)
-            if not existing:
-                abbr = team_name[:3].upper()
-                existing = self.repo.upsert_team(
-                    {"team_id": team_id, "name": team_name, "abbreviation": abbr}
-                )
-            return cast(int, existing.id)
-
-        # Fallback for dry-run mode: use deterministic hash
-        return generate_deterministic_id(team_name, max_value=1_000_000)
+    def _get_dates_to_collect(self) -> list[date]:
+        """Get the list of dates to process based on configured days."""
+        today = date.today()
+        return [today - timedelta(days=i) for i in range(1, self.days + 1)]
 
     def _should_upsert(self, game_data: dict) -> tuple[bool, str]:
         """
@@ -315,51 +246,63 @@ class DailyCollector:
 
         return False, "skip_existing"
 
-    def collect_day(self, day_offset: str) -> dict[str, int]:
+    def collect_day(self, target_date: date) -> dict[str, int]:
         """
-        Collect games for a specific day offset.
+        Collect games for a specific date.
 
         Args:
-            day_offset: Day offset token (e.g., "d-1")
+            target_date: Date to collect games for
 
         Returns:
             Stats dict with fetched, inserted, updated counts
         """
         day_stats = {"fetched": 0, "inserted": 0, "updated": 0, "skipped": 0}
+        date_str = target_date.strftime("%Y-%m-%d")
 
         try:
-            logger.info(f"Fetching games for {day_offset}...")
+            logger.info(f"Fetching games for {date_str}...")
             if self.rate_limiter:
                 wait_time = self.rate_limiter.wait()
                 if wait_time > 0:
                     logger.info(f"Rate limiter waited {wait_time:.1f}s")
 
-            response = retry_with_backoff(
-                self.client.get_daily_games,
-                args=(day_offset,),
-                kwargs={"use_cache": False},
+            # Convert date to datetime for API call
+            target_datetime = datetime.combine(target_date, datetime.min.time())
+
+            games = retry_with_backoff(
+                self.client.get_games_for_date,
+                args=(target_datetime,),
                 logger=logger,
             )
 
-            # Extract matches
-            matches = response.get("scores", {}).get("tournament", {}).get("match", [])
-            if not matches:
-                matches = response.get("matches", [])
+            day_stats["fetched"] = len(games)
+            self.stats.total_fetched += len(games)
 
-            # Normalize matches to list if single dict returned
-            # Some APIs return a single object (dict) instead of list when there's only one match
-            if isinstance(matches, dict):
-                matches = [matches]
+            logger.info(f"  Found {len(games)} games for {date_str}")
 
-            day_stats["fetched"] = len(matches)
-            self.stats.total_fetched += len(matches)
+            for game_data in games:
+                # Normalize status
+                game_data["status"] = normalize_status(game_data.get("status"))
+                game_data["is_completed"] = is_game_finished(game_data["status"])
 
-            logger.info(f"  Found {len(matches)} matches for {day_offset}")
+                # Map NBA API team IDs to internal database IDs
+                nba_home_id = game_data.get("home_team_id")
+                nba_away_id = game_data.get("away_team_id")
 
-            for match in matches:
-                game_data = self._parse_match(match, day_offset)
-                if not game_data:
+                internal_home_id = self._resolve_internal_team_id(nba_home_id)
+                internal_away_id = self._resolve_internal_team_id(nba_away_id)
+
+                if internal_home_id is None or internal_away_id is None:
+                    logger.warning(
+                        f"Skipping game {game_data['game_id']}: "
+                        f"could not map team IDs (home={nba_home_id}, away={nba_away_id})"
+                    )
+                    self.stats.errors += 1
                     continue
+
+                # Replace NBA API IDs with internal database IDs
+                game_data["home_team_id"] = internal_home_id
+                game_data["away_team_id"] = internal_away_id
 
                 _should_upsert, action = self._should_upsert(game_data)
 
@@ -395,7 +338,7 @@ class DailyCollector:
                     logger.debug(f"  UPDATE: game_id={game_data['game_id']}")
 
         except Exception as e:
-            logger.error(f"Error collecting {day_offset}: {e}")
+            logger.error(f"Error collecting {date_str}: {e}")
             self.stats.errors += 1
             raise
 
@@ -403,24 +346,25 @@ class DailyCollector:
 
     def collect_all(self) -> CollectionStats:
         """
-        Collect games for all configured day offsets (d-1 to d-N).
+        Collect games for all configured days.
 
         Returns:
             CollectionStats with summary of the run
         """
-        day_offsets = self._get_day_offsets()
-        logger.info(f"Starting daily collection for {len(day_offsets)} days: {day_offsets}")
+        dates = self._get_dates_to_collect()
+        logger.info(f"Starting daily collection for {len(dates)} days")
 
         if self.dry_run:
             logger.info("[DRY-RUN MODE] No database changes will be made")
 
-        for day_offset in day_offsets:
+        for target_date in dates:
+            date_str = target_date.strftime("%Y-%m-%d")
             try:
-                day_stats = self.collect_day(day_offset)
-                self.stats.day_stats[day_offset] = day_stats
+                day_stats = self.collect_day(target_date)
+                self.stats.day_stats[date_str] = day_stats
             except Exception as e:
-                logger.error(f"Failed to collect {day_offset}: {e}")
-                self.stats.day_stats[day_offset] = {"error": str(e)}
+                logger.error(f"Failed to collect {date_str}: {e}")
+                self.stats.day_stats[date_str] = {"error": str(e)}
                 # Continue with other days even if one fails
 
         self.stats.log_summary()
@@ -468,9 +412,9 @@ class DailyCollector:
             return False
 
 
-def fetch_expected_game_count(target_date) -> Optional[int]:
+def fetch_expected_game_count(target_date: date) -> Optional[int]:
     """
-    Fetch expected game count from StatPal API for a given date.
+    Fetch expected game count from nba_api for a given date.
 
     AC2: expected_games가 None일 때 자동으로 API에서 예상 경기 수 조회
 
@@ -480,44 +424,11 @@ def fetch_expected_game_count(target_date) -> Optional[int]:
     Returns:
         Expected game count or None if lookup fails
     """
-    from datetime import date
-
     try:
-        client = StatPalClient()
-
-        # Calculate day offset from today
-        today = date.today()
-        delta = (target_date - today).days
-
-        # Map to day offset format (d-1, d-2, etc. for past; d1, d2, etc. for future)
-        if delta < 0:
-            day_offset = f"d{delta}"  # e.g., d-1 for yesterday
-        elif delta > 0:
-            day_offset = f"d{delta}"  # e.g., d1 for tomorrow
-        else:
-            day_offset = "d0"  # today (may not be supported, fallback to d-1)
-
-        logger.info(
-            f"Fetching expected game count from API for {target_date} (offset: {day_offset})"
-        )
-
-        response = client.get_daily_games(day_offset, use_cache=True)
-
-        # Extract matches from response
-        matches = response.get("scores", {}).get("tournament", {}).get("match", [])
-        if not matches:
-            matches = response.get("matches", [])
-
-        # Normalize matches to list if single dict returned
-        # Some APIs return a single object (dict) instead of list when there's only one match
-        if isinstance(matches, dict):
-            matches = [matches]
-
-        expected_count = len(matches)
-        logger.info(f"API reports {expected_count} games for {target_date}")
-
-        return expected_count
-
+        client = NbaApiClient()
+        target_datetime = datetime.combine(target_date, datetime.min.time())
+        count = client.get_expected_game_count(target_datetime)
+        return count
     except Exception as e:
         logger.warning(f"Failed to fetch expected game count from API: {e}")
         return None
@@ -537,12 +448,11 @@ def run_post_collection_validation(
     Args:
         dry_run: If True, don't send alerts
         expected_games: Optional expected game count for yesterday.
-                       If None, automatically fetched from StatPal API.
+                       If None, automatically fetched from nba_api.
 
     Returns:
         Validation result dictionary
     """
-    from datetime import date, timedelta
     from pathlib import Path
 
     logger.info("=" * 60)
@@ -586,7 +496,7 @@ def run_post_collection_validation(
 
 def main():
     """Main entry point for daily collection script."""
-    parser = argparse.ArgumentParser(description="Collect daily NBA match results from StatPal API")
+    parser = argparse.ArgumentParser(description="Collect daily NBA match results from nba_api")
     parser.add_argument(
         "--days",
         type=int,
@@ -628,7 +538,7 @@ def main():
     logger.info("=" * 60)
     logger.info("NBA DAILY MATCH COLLECTION")
     logger.info(f"Timestamp: {datetime.now().isoformat()}")
-    logger.info(f"Days to collect: d-1 to d-{args.days}")
+    logger.info(f"Days to collect: {args.days}")
     logger.info("=" * 60)
 
     collector = DailyCollector(

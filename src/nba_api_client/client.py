@@ -5,22 +5,29 @@ Provides unified access with:
 - Rate limiting
 - Error handling with retries
 - Response transformation to match existing DB schema
+- File-based caching with TTL
 """
 
+import hashlib
+import json
 import logging
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from nba_api.stats.endpoints import (
+    boxscoretraditionalv2,
     commonteamroster,
     leaguedashplayerstats,
+    leaguegamefinder,
     leaguestandings,
+    scoreboardv2,
 )
 
 from src.utils.rate_limiter import RateLimiter
 
-from .team_mapper import TeamIdMapper, get_team_mapper
+from .team_mapper import NBA_TO_PROJECT_ABBR, TeamIdMapper, get_team_mapper
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +55,52 @@ def get_season_year() -> int:
     """
     now = datetime.now()
     return now.year if now.month >= 10 else now.year - 1
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    """Safely convert a value to int, handling NaN and None.
+
+    Args:
+        value: Value to convert (could be float, int, NaN, None, etc.)
+        default: Default value if conversion fails
+
+    Returns:
+        Integer value or default
+    """
+    import math
+
+    if value is None:
+        return default
+    try:
+        # Check for NaN (only applicable to floats)
+        if isinstance(value, float) and math.isnan(value):
+            return default
+        return int(value)
+    except (ValueError, TypeError):
+        return default
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    """Safely convert a value to float, handling NaN and None.
+
+    Args:
+        value: Value to convert
+        default: Default value if conversion fails
+
+    Returns:
+        Float value or default
+    """
+    import math
+
+    if value is None:
+        return default
+    try:
+        result = float(value)
+        if math.isnan(result):
+            return default
+        return result
+    except (ValueError, TypeError):
+        return default
 
 
 class NbaApiClient:
@@ -78,6 +131,8 @@ class NbaApiClient:
         rate_limit_seconds: float = 0.6,
         max_retries: int = 3,
         retry_delay: float = 2.0,
+        cache_dir: Path | str | None = None,
+        cache_ttl: int = 3600,
     ):
         """
         Initialize NBA API client.
@@ -86,17 +141,83 @@ class NbaApiClient:
             rate_limit_seconds: Minimum seconds between API calls (default 0.6)
             max_retries: Maximum retry attempts on failure (default 3)
             retry_delay: Base delay between retries in seconds (default 2.0)
+            cache_dir: Directory for caching responses (default: cache/nba_api)
+            cache_ttl: Cache time-to-live in seconds (default: 1 hour)
         """
         self.team_mapper = get_team_mapper()
         self.rate_limiter = RateLimiter(interval_seconds=rate_limit_seconds)
         self.max_retries = max_retries
         self.retry_delay = retry_delay
 
+        # Caching configuration
+        if cache_dir is None:
+            self.cache_dir = Path("cache/nba_api")
+        else:
+            self.cache_dir = Path(cache_dir)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_ttl = cache_ttl
+
     def _wait_for_rate_limit(self) -> None:
         """Wait for rate limiter before making API call."""
         wait_time = self.rate_limiter.wait()
         if wait_time > 0:
             logger.debug(f"Rate limiter waited {wait_time:.2f}s")
+
+    def _get_cache_key(self, method_name: str, params: dict[str, Any]) -> str:
+        """Generate a unique cache key from method name and parameters."""
+        params_str = json.dumps(params, sort_keys=True)
+        hash_input = f"{method_name}:{params_str}"
+        return hashlib.md5(hash_input.encode()).hexdigest()
+
+    def _get_cache_path(self, cache_key: str) -> Path:
+        """Get cache file path for a given key."""
+        return self.cache_dir / f"{cache_key}.json"
+
+    def _get_from_cache(self, cache_key: str) -> dict[str, Any] | list | None:
+        """
+        Retrieve data from cache if valid.
+
+        Args:
+            cache_key: Cache key
+
+        Returns:
+            Cached data or None if not found/expired
+        """
+        cache_path = self._get_cache_path(cache_key)
+
+        if not cache_path.exists():
+            return None
+
+        # Check if cache is still valid
+        cache_age = time.time() - cache_path.stat().st_mtime
+        if cache_age > self.cache_ttl:
+            logger.debug(f"Cache expired for {cache_key}")
+            return None
+
+        try:
+            with open(cache_path) as f:
+                data = json.load(f)
+                logger.debug(f"Cache hit for {cache_key}")
+                return data
+        except Exception as e:
+            logger.warning(f"Failed to load cache for {cache_key}: {e}")
+            return None
+
+    def _save_to_cache(self, cache_key: str, data: dict[str, Any] | list) -> None:
+        """
+        Save data to cache.
+
+        Args:
+            cache_key: Cache key
+            data: Data to cache
+        """
+        cache_path = self._get_cache_path(cache_key)
+        try:
+            with open(cache_path, "w") as f:
+                json.dump(data, f)
+            logger.debug(f"Saved to cache: {cache_key}")
+        except Exception as e:
+            logger.warning(f"Failed to save cache for {cache_key}: {e}")
 
     def _call_with_retry(self, func, *args, **kwargs) -> Any:
         """
@@ -155,6 +276,41 @@ class NbaApiClient:
 
         return f"{year}-{str(year + 1)[-2:]}"
 
+    def _normalize_team_abbr(self, nba_abbr: str | None) -> str:
+        """Normalize NBA abbreviation to project (lowercase) form."""
+        if not nba_abbr:
+            return ""
+        return NBA_TO_PROJECT_ABBR.get(nba_abbr.upper(), nba_abbr.lower())
+
+    def _parse_minutes(self, value: Any) -> float | None:
+        """Parse minutes in MM:SS or float form."""
+        if value is None:
+            return None
+        try:
+            if isinstance(value, str) and ":" in value:
+                minutes, seconds = value.split(":")
+                return float(minutes) + float(seconds) / 60.0
+            return float(value)
+        except (ValueError, TypeError):
+            return None
+
+    def _normalize_game_status(self, status_text: str | None) -> str:
+        """Normalize nba_api game status text."""
+        if not status_text:
+            return "Unknown"
+
+        status_lower = status_text.lower().strip()
+        if "final" in status_lower:
+            return "After Over Time" if "ot" in status_lower else "Finished"
+        if "scheduled" in status_lower or "preview" in status_lower:
+            return "Scheduled"
+        if "postponed" in status_lower:
+            return "Postponed"
+        if "halftime" in status_lower or "q" in status_lower or "in progress" in status_lower:
+            return "In Progress"
+
+        return status_text
+
     def get_standings(self, season: int | str | None = None) -> list[dict]:
         """
         Get standings for all 30 teams.
@@ -210,8 +366,15 @@ class NbaApiClient:
             streak_type, streak_length = self._parse_streak(streak_str)
 
             # Get team abbreviation (lowercase for project compatibility)
-            nba_abbr = row.get("TeamAbbreviation", row.get("TEAM_ABBREVIATION", ""))
-            team_abbr = nba_abbr.lower() if nba_abbr else ""
+            nba_team_id = row.get("TeamID", row.get("TEAM_ID"))
+            if nba_team_id:
+                try:
+                    team_abbr = self.team_mapper.nba_id_to_abbr(int(nba_team_id))
+                except (ValueError, TypeError):
+                    team_abbr = ""
+            else:
+                nba_abbr = row.get("TeamAbbreviation", row.get("TEAM_ABBREVIATION", ""))
+                team_abbr = self._normalize_team_abbr(str(nba_abbr))
 
             # Determine season year
             if season is None:
@@ -227,9 +390,9 @@ class NbaApiClient:
                     "season": season_year,
                     "conference": row.get("Conference", ""),
                     "division": row.get("Division", ""),
-                    "wins": int(row.get("WINS", 0)),
-                    "losses": int(row.get("LOSSES", 0)),
-                    "win_pct": float(row.get("WinPCT", 0.0)),
+                    "wins": _safe_int(row.get("WINS"), 0),
+                    "losses": _safe_int(row.get("LOSSES"), 0),
+                    "win_pct": _safe_float(row.get("WinPCT"), 0.0),
                     "home_wins": home_wins,
                     "home_losses": home_losses,
                     "home_record": home_record,
@@ -241,9 +404,9 @@ class NbaApiClient:
                     "streak_type": streak_type,
                     "streak_length": streak_length,
                     "streak": streak_str,
-                    "rank_conference": int(row.get("PlayoffRank", 0)),
-                    "rank_overall": int(row.get("LeagueRank", 0)),
-                    "games_behind": float(row.get("ConferenceGamesBack", 0.0)),
+                    "rank_conference": _safe_int(row.get("PlayoffRank"), 0),
+                    "rank_overall": _safe_int(row.get("LeagueRank"), 0),
+                    "games_behind": _safe_float(row.get("ConferenceGamesBack"), 0.0),
                 }
             )
 
@@ -326,7 +489,13 @@ class NbaApiClient:
             if not player_id:
                 continue
 
-            team_abbr = str(row.get("TEAM_ABBREVIATION", "")).lower()
+            team_id = row.get("TEAM_ID")
+            team_abbr = ""
+            if team_id:
+                try:
+                    team_abbr = self.team_mapper.nba_id_to_abbr(int(team_id))
+                except (ValueError, TypeError):
+                    team_abbr = ""
 
             results.append(
                 {
@@ -381,7 +550,8 @@ class NbaApiClient:
         df = self._call_with_retry(fetch)
         logger.info(f"Received {len(df)} players for {team_abbr}")
 
-        return self._transform_roster(df, team_abbr, season)
+        normalized_abbr = self.team_mapper.nba_id_to_abbr(nba_team_id)
+        return self._transform_roster(df, normalized_abbr, season)
 
     def _transform_roster(
         self, df, team_abbr: str, season: int | str | None
@@ -455,3 +625,230 @@ class NbaApiClient:
 
         logger.info(f"Total players fetched: {len(all_players)}")
         return all_players
+
+    def get_games_for_date(self, game_date: datetime) -> list[dict]:
+        """
+        Get all games for a specific date using nba_api scoreboard.
+
+        Args:
+            game_date: Date to fetch games for
+
+        Returns:
+            List of dicts with game data:
+            - game_id, home_team_id, away_team_id
+            - game_date, season, status, is_completed
+            - home_team_score, away_team_score, venue
+        """
+        date_str = game_date.strftime("%m/%d/%Y")
+        logger.info(f"Fetching games for {date_str}...")
+
+        def fetch():
+            scoreboard = scoreboardv2.ScoreboardV2(game_date=date_str)
+            return scoreboard.get_data_frames()
+
+        frames = self._call_with_retry(fetch)
+        game_header = frames[0] if frames else None
+        line_score = frames[1] if len(frames) > 1 else None
+
+        if game_header is None or game_header.empty:
+            return []
+
+        score_map: dict[int, int] = {}
+        if line_score is not None and not line_score.empty:
+            for _, row in line_score.iterrows():
+                try:
+                    team_id = int(row.get("TEAM_ID"))
+                except (TypeError, ValueError):
+                    continue
+                score_map[team_id] = int(row.get("PTS", 0) or 0)
+
+        results = []
+        for _, row in game_header.iterrows():
+            try:
+                game_id = int(row.get("GAME_ID"))
+            except (TypeError, ValueError):
+                continue
+            home_team_id = int(row.get("HOME_TEAM_ID"))
+            away_team_id = int(row.get("VISITOR_TEAM_ID"))
+            status_text = row.get("GAME_STATUS_TEXT")
+            status = self._normalize_game_status(status_text)
+            is_completed = status in ("Finished", "After Over Time")
+
+            results.append(
+                {
+                    "game_id": game_id,
+                    "home_team_id": home_team_id,
+                    "away_team_id": away_team_id,
+                    "game_date": game_date.date(),
+                    "season": get_season_year(),
+                    "home_team_score": score_map.get(home_team_id),
+                    "away_team_score": score_map.get(away_team_id),
+                    "status": status,
+                    "is_completed": is_completed,
+                    "venue": row.get("ARENA_NAME"),
+                }
+            )
+
+        return results
+
+    def get_season_games(
+        self,
+        season: int | str,
+        season_type: str = "Regular Season",
+    ) -> list[dict]:
+        """
+        Get completed games for a season using nba_api league game finder.
+
+        Args:
+            season: Season year (e.g., 2024) or season string
+            season_type: "Regular Season" or "Playoffs"
+
+        Returns:
+            List of dicts with game data (one per game_id).
+        """
+        season_str = self._format_season(season)
+        logger.info(f"Fetching season games for {season_str} ({season_type})...")
+
+        def fetch():
+            finder = leaguegamefinder.LeagueGameFinder(
+                league_id_nullable="00",
+                season_nullable=season_str,
+                season_type_nullable=season_type,
+            )
+            return finder.get_data_frames()[0]
+
+        df = self._call_with_retry(fetch)
+        if df is None or df.empty:
+            return []
+
+        games: dict[int, dict] = {}
+
+        for _, row in df.iterrows():
+            try:
+                game_id = int(row.get("GAME_ID"))
+                team_id = int(row.get("TEAM_ID"))
+            except (TypeError, ValueError):
+                continue
+
+            matchup = str(row.get("MATCHUP", ""))
+            is_home = "vs." in matchup
+            points = row.get("PTS")
+
+            game_date_str = row.get("GAME_DATE")
+            try:
+                game_date = datetime.strptime(game_date_str, "%Y-%m-%d").date()
+            except (TypeError, ValueError):
+                continue
+
+            entry = games.setdefault(
+                game_id,
+                {
+                    "game_id": game_id,
+                    "home_team_id": None,
+                    "away_team_id": None,
+                    "game_date": game_date,
+                    "season": int(season_str.split("-")[0]),
+                    "home_team_score": None,
+                    "away_team_score": None,
+                    "status": "Finished",
+                    "is_completed": True,
+                    "venue": None,
+                },
+            )
+
+            if is_home:
+                entry["home_team_id"] = team_id
+                entry["home_team_score"] = int(points) if points is not None else None
+            else:
+                entry["away_team_id"] = team_id
+                entry["away_team_score"] = int(points) if points is not None else None
+
+        return [game for game in games.values() if game["home_team_id"] and game["away_team_id"]]
+
+    def get_boxscore_player_stats(self, game_id: int | str) -> list[dict]:
+        """
+        Get per-player boxscore stats for a game.
+
+        Args:
+            game_id: nba_api game ID
+
+        Returns:
+            List of dicts with player stat fields.
+        """
+        logger.info(f"Fetching boxscore for game {game_id}...")
+
+        def fetch():
+            boxscore = boxscoretraditionalv2.BoxScoreTraditionalV2(game_id=str(game_id))
+            return boxscore.get_data_frames()[0]
+
+        df = self._call_with_retry(fetch)
+        if df is None or df.empty:
+            return []
+
+        results = []
+        for _, row in df.iterrows():
+            player_id = row.get("PLAYER_ID")
+            team_id = row.get("TEAM_ID")
+            if not player_id or not team_id:
+                continue
+
+            results.append(
+                {
+                    "player_id": str(player_id),
+                    "team_id": int(team_id),
+                    "minutes_played": self._parse_minutes(row.get("MIN")),
+                    "points": int(row.get("PTS", 0) or 0),
+                    "rebounds": int(row.get("REB", 0) or 0),
+                    "assists": int(row.get("AST", 0) or 0),
+                    "steals": int(row.get("STL", 0) or 0),
+                    "blocks": int(row.get("BLK", 0) or 0),
+                    "turnovers": int(row.get("TO", 0) or 0),
+                    "fouls": int(row.get("PF", 0) or 0),
+                    "fg_made": int(row.get("FGM", 0) or 0),
+                    "fg_attempted": int(row.get("FGA", 0) or 0),
+                    "three_pt_made": int(row.get("FG3M", 0) or 0),
+                    "three_pt_attempted": int(row.get("FG3A", 0) or 0),
+                }
+            )
+
+        return results
+
+    def get_expected_game_count(
+        self,
+        target_date: datetime,
+        use_cache: bool = True,
+    ) -> int | None:
+        """
+        Get expected game count for a specific date.
+
+        Uses the scoreboard API to determine how many games are scheduled.
+
+        Args:
+            target_date: Date to check
+            use_cache: Whether to use caching (default True)
+
+        Returns:
+            Number of games expected for the date, or None if lookup fails
+        """
+        cache_key = self._get_cache_key(
+            "expected_game_count",
+            {"date": target_date.strftime("%Y-%m-%d")},
+        )
+
+        if use_cache:
+            cached = self._get_from_cache(cache_key)
+            if cached is not None:
+                return cached.get("count")
+
+        try:
+            games = self.get_games_for_date(target_date)
+            count = len(games)
+
+            if use_cache:
+                self._save_to_cache(cache_key, {"count": count})
+
+            logger.info(f"API reports {count} games for {target_date.date()}")
+            return count
+        except Exception as e:
+            logger.warning(f"Failed to fetch expected game count: {e}")
+            return None

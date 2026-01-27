@@ -142,8 +142,6 @@ reports/
 
 # Temporary files
 temp_*
-PRD.md
-PLAN.md
 
 # LLM Prompts
 prmopt

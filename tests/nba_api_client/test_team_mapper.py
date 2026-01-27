@@ -55,29 +55,29 @@ class TestTeamIdMapper:
         nba_id = mapper.abbr_to_nba_id("ATL")
         assert nba_id == 1610612737
 
-    def test_abbr_to_nba_id_statpal_variants(self, mapper):
-        """Test StatPal-specific abbreviation variants."""
-        # Brooklyn Nets (StatPal uses 'nj')
+    def test_abbr_to_nba_id_legacy_variants(self, mapper):
+        """Test legacy abbreviation variants for backwards compatibility."""
+        # Brooklyn Nets (legacy 'nj')
         nba_id = mapper.abbr_to_nba_id("nj")
         assert nba_id == mapper.abbr_to_nba_id("bkn")
 
-        # Golden State Warriors (StatPal uses 'gs')
+        # Golden State Warriors (legacy 'gs')
         nba_id = mapper.abbr_to_nba_id("gs")
         assert nba_id == mapper.abbr_to_nba_id("gsw")
 
-        # New Orleans Pelicans (StatPal uses 'no')
+        # New Orleans Pelicans (legacy 'no')
         nba_id = mapper.abbr_to_nba_id("no")
         assert nba_id == mapper.abbr_to_nba_id("nop")
 
-        # New York Knicks (StatPal uses 'ny')
+        # New York Knicks (legacy 'ny')
         nba_id = mapper.abbr_to_nba_id("ny")
         assert nba_id == mapper.abbr_to_nba_id("nyk")
 
-        # San Antonio Spurs (StatPal uses 'sa')
+        # San Antonio Spurs (legacy 'sa')
         nba_id = mapper.abbr_to_nba_id("sa")
         assert nba_id == mapper.abbr_to_nba_id("sas")
 
-        # Washington Wizards (StatPal uses 'wsh')
+        # Washington Wizards (legacy 'wsh')
         nba_id = mapper.abbr_to_nba_id("wsh")
         assert nba_id == mapper.abbr_to_nba_id("was")
 
@@ -150,8 +150,8 @@ class TestProjectAbbrMappings:
         for nba, proj in NBA_TO_PROJECT_ABBR.items():
             assert nba == nba.upper(), f"{nba} should be uppercase"
 
-    def test_statpal_variants_included(self):
-        """Test that StatPal-specific variants are included."""
+    def test_legacy_variants_included(self):
+        """Test that legacy abbreviation variants are included."""
         assert "nj" in PROJECT_ABBR_TO_NBA  # Brooklyn Nets
         assert "gs" in PROJECT_ABBR_TO_NBA  # Golden State Warriors
         assert "no" in PROJECT_ABBR_TO_NBA  # New Orleans Pelicans

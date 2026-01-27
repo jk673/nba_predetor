@@ -47,7 +47,6 @@ Cron Setup:
     0 21 * * * cd /path/to/nba_predictor && /path/to/venv/bin/python -m scripts.daily_automated_collection 2>&1
 
 Environment Variables:
-    - STATPAL_ACCESS_KEY: API key for StatPal (required for production)
     - DATABASE_URL: Database connection string (optional, defaults to SQLite)
     - SLACK_WEBHOOK_URL: Webhook for failure notifications (optional)
     - SEASON: NBA season year override (optional)
@@ -400,12 +399,6 @@ class DailyCollectionOrchestrator:
     def _validate_environment(self) -> None:
         """Validate required environment variables and database connectivity."""
         self.logger.info("Validating environment...")
-
-        # Check API key (unless in mock mode)
-        if not self.use_mock:
-            api_key = os.getenv("STATPAL_ACCESS_KEY")
-            if not api_key:
-                self.logger.warning("STATPAL_ACCESS_KEY not set - API calls will fail")
 
         # Test database connectivity (unless in dry-run mode)
         if not self.dry_run:

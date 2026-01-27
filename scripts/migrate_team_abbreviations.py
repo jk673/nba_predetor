@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Migrate team abbreviations to match StatPal API format.
+Migrate team abbreviations to canonical nba_api format.
 
 This script:
-1. Updates existing team abbreviations to API format
+1. Updates existing team abbreviations to nba_api format
 2. Merges duplicate teams (moves players to canonical team, deletes duplicates)
-3. Ensures all 30 NBA teams use consistent API abbreviations
+3. Ensures all 30 NBA teams use consistent abbreviations
 
 Usage:
     python -m scripts.migrate_team_abbreviations --dry-run  # Preview changes
@@ -30,17 +30,17 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Mapping from old/alternate abbreviations to StatPal API abbreviations
-# Key: old abbreviation (case-insensitive), Value: canonical API abbreviation
+# Mapping from alternate abbreviations to canonical nba_api abbreviations
+# Key: old abbreviation (case-insensitive), Value: canonical abbreviation
 ABBREVIATION_MAPPING = {
-    # These are the ones that differ between common usage and StatPal API
-    "gsw": "gs",      # Golden State Warriors
-    "sas": "sa",      # San Antonio Spurs
-    "nyk": "ny",      # New York Knicks
-    "was": "wsh",     # Washington Wizards
-    "uta": "utah",    # Utah Jazz
-    "nop": "no",      # New Orleans Pelicans
-    "bkn": "nj",      # Brooklyn Nets (StatPal uses 'nj')
+    # These are the ones that may differ from legacy formats
+    "gs": "gsw",      # Golden State Warriors (nba_api uses 'gsw')
+    "sa": "sas",      # San Antonio Spurs (nba_api uses 'sas')
+    "ny": "nyk",      # New York Knicks (nba_api uses 'nyk')
+    "wsh": "was",     # Washington Wizards (nba_api uses 'was')
+    "utah": "uta",    # Utah Jazz (nba_api uses 'uta')
+    "no": "nop",      # New Orleans Pelicans (nba_api uses 'nop')
+    "nj": "bkn",      # Brooklyn Nets (nba_api uses 'bkn')
 }
 
 # Full team name mapping for reference
@@ -86,7 +86,7 @@ def get_canonical_abbr(abbr: str) -> str:
 
 def migrate_team_abbreviations(database_url: str, dry_run: bool = False) -> dict:
     """
-    Migrate team abbreviations to match StatPal API format.
+    Migrate team abbreviations to match nba_api format.
 
     Returns:
         Dictionary with migration statistics
@@ -271,7 +271,7 @@ def migrate_team_abbreviations(database_url: str, dry_run: bool = False) -> dict
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Migrate team abbreviations to StatPal API format")
+    parser = argparse.ArgumentParser(description="Migrate team abbreviations to nba_api format")
     parser.add_argument(
         "--dry-run",
         action="store_true",

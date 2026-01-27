@@ -168,6 +168,7 @@ class TestNbaApiClientPlayerStats:
             {
                 "PLAYER_ID": [201939, 203507, 2544],
                 "PLAYER_NAME": ["Stephen Curry", "Giannis Antetokounmpo", "LeBron James"],
+                "TEAM_ID": [1610612744, 1610612749, 1610612747],  # GSW, MIL, LAL
                 "TEAM_ABBREVIATION": ["GSW", "MIL", "LAL"],
                 "GP": [50, 48, 52],
                 "PTS": [28.5, 30.2, 25.8],
@@ -313,3 +314,151 @@ class TestNbaApiClientRetry:
 
         with pytest.raises(Exception, match="Permanent failure"):
             client._call_with_retry(always_fails)
+
+
+class TestNbaApiClientCaching:
+    """Tests for caching functionality."""
+
+    @pytest.fixture
+    def temp_cache_dir(self, tmp_path):
+        """Create a temporary cache directory."""
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        return cache_dir
+
+    @pytest.fixture
+    def client_with_cache(self, temp_cache_dir):
+        """Create NbaApiClient with custom cache directory."""
+        return NbaApiClient(
+            rate_limit_seconds=0.0,
+            cache_dir=temp_cache_dir,
+            cache_ttl=3600,
+        )
+
+    def test_cache_dir_created(self, temp_cache_dir):
+        """Test that cache directory is created on init."""
+        cache_dir = temp_cache_dir / "nba_api_cache"
+        assert not cache_dir.exists()
+
+        NbaApiClient(rate_limit_seconds=0.0, cache_dir=cache_dir)
+        assert cache_dir.exists()
+
+    def test_get_cache_key_deterministic(self, client_with_cache):
+        """Test that cache key generation is deterministic."""
+        key1 = client_with_cache._get_cache_key("test", {"a": 1, "b": 2})
+        key2 = client_with_cache._get_cache_key("test", {"b": 2, "a": 1})
+        key3 = client_with_cache._get_cache_key("test", {"a": 1})
+
+        assert key1 == key2  # Order shouldn't matter
+        assert key1 != key3  # Different params = different key
+
+    def test_save_and_get_from_cache(self, client_with_cache):
+        """Test saving and retrieving from cache."""
+        cache_key = "test_key_123"
+        test_data = {"foo": "bar", "count": 42}
+
+        # Initially not cached
+        assert client_with_cache._get_from_cache(cache_key) is None
+
+        # Save to cache
+        client_with_cache._save_to_cache(cache_key, test_data)
+
+        # Should now be cached
+        cached = client_with_cache._get_from_cache(cache_key)
+        assert cached == test_data
+
+    def test_cache_expiry(self, temp_cache_dir):
+        """Test that expired cache returns None."""
+        import time
+
+        # Create client with very short TTL
+        client = NbaApiClient(
+            rate_limit_seconds=0.0,
+            cache_dir=temp_cache_dir,
+            cache_ttl=1,  # 1 second TTL
+        )
+
+        cache_key = "expiry_test"
+        client._save_to_cache(cache_key, {"data": "test"})
+
+        # Should be cached immediately
+        assert client._get_from_cache(cache_key) is not None
+
+        # Wait for expiry
+        time.sleep(1.5)
+
+        # Should be expired now
+        assert client._get_from_cache(cache_key) is None
+
+    def test_cache_stores_list(self, client_with_cache):
+        """Test that cache handles list data correctly."""
+        cache_key = "list_test"
+        test_data = [{"id": 1}, {"id": 2}, {"id": 3}]
+
+        client_with_cache._save_to_cache(cache_key, test_data)
+        cached = client_with_cache._get_from_cache(cache_key)
+
+        assert cached == test_data
+        assert isinstance(cached, list)
+
+    def test_default_cache_dir(self):
+        """Test that default cache directory is cache/nba_api."""
+        client = NbaApiClient(rate_limit_seconds=0.0)
+        from pathlib import Path
+
+        assert client.cache_dir == Path("cache/nba_api")
+
+
+class TestGetExpectedGameCount:
+    """Tests for get_expected_game_count method."""
+
+    @patch.object(NbaApiClient, "get_games_for_date")
+    def test_returns_game_count(self, mock_get_games):
+        """Test that get_expected_game_count returns correct count."""
+        mock_get_games.return_value = [
+            {"game_id": 1},
+            {"game_id": 2},
+            {"game_id": 3},
+        ]
+
+        client = NbaApiClient(rate_limit_seconds=0.0)
+        target_date = datetime(2025, 1, 15)
+
+        count = client.get_expected_game_count(target_date, use_cache=False)
+
+        assert count == 3
+        mock_get_games.assert_called_once_with(target_date)
+
+    @patch.object(NbaApiClient, "get_games_for_date")
+    def test_returns_none_on_error(self, mock_get_games):
+        """Test that get_expected_game_count returns None on API error."""
+        mock_get_games.side_effect = Exception("API Error")
+
+        client = NbaApiClient(rate_limit_seconds=0.0)
+        target_date = datetime(2025, 1, 15)
+
+        count = client.get_expected_game_count(target_date, use_cache=False)
+
+        assert count is None
+
+    @patch.object(NbaApiClient, "get_games_for_date")
+    def test_uses_cache(self, mock_get_games, tmp_path):
+        """Test that get_expected_game_count uses cache."""
+        mock_get_games.return_value = [{"game_id": 1}, {"game_id": 2}]
+
+        client = NbaApiClient(
+            rate_limit_seconds=0.0,
+            cache_dir=tmp_path / "cache",
+            cache_ttl=3600,
+        )
+        target_date = datetime(2025, 1, 15)
+
+        # First call - hits API
+        count1 = client.get_expected_game_count(target_date, use_cache=True)
+        assert count1 == 2
+        assert mock_get_games.call_count == 1
+
+        # Second call - should use cache
+        count2 = client.get_expected_game_count(target_date, use_cache=True)
+        assert count2 == 2
+        assert mock_get_games.call_count == 1  # Still 1, no new API call

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """
-Daily injury report ingestion from StatPal API.
+Daily injury report ingestion using nbainjuries package.
 
 Ingests injury reports for all 30 NBA teams with:
-- Rate limiting to respect API limits (~10 calls/hour)
+- Rate limiting to respect API limits
 - Diff detection to track status changes
 - Status normalization (Sidelined/GTD)
 - Recovery tracking (auto-resolve when player returns)
+
+Note: nbainjuries requires Java 8+ to be installed on the system.
+Use --mock flag for testing in CI environments without Java.
 
 Acceptance Criteria:
 - [T1] Ingest injury reports for all 30 NBA teams
@@ -18,7 +21,7 @@ Usage:
     python -m scripts.ingest.injuries --season 2025
     python -m scripts.ingest.injuries --season 2025 --dry-run
     python -m scripts.ingest.injuries --season 2025 --interval-seconds 0  # fast mode
-    python -m scripts.ingest.injuries --mock  # use mock data for testing
+    python -m scripts.ingest.injuries --mock  # use mock data for testing (no Java required)
 
 Schedule:
     Designed to run daily via cron or GitHub Actions.
@@ -39,7 +42,6 @@ from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
 from src.nba_api_client import InjuryClient
-from src.statpal.client import StatPalClient
 from src.teams import TEAM_FULL_NAMES, get_team_abbreviations, get_team_name
 from src.utils.rate_limiter import RateLimiter
 from src.utils.retry import retry_with_backoff
@@ -285,7 +287,6 @@ class InjuryIngester:
         use_mock: bool = False,
         notify_webhook: str | None = None,
         rate_limiter: RateLimiter | None = None,
-        source: str = "statpal",
     ):
         """
         Initialize injury ingester.
@@ -297,21 +298,18 @@ class InjuryIngester:
             use_mock: If True, use mock data instead of API
             notify_webhook: Webhook URL for failure notifications
             rate_limiter: Optional rate limiter
-            source: Data source - "statpal" or "nba_api"
+
+        Note:
+            Uses nbainjuries package which requires Java 8+ to be installed.
+            Use --mock flag for testing without Java.
         """
         self.season = season
         self.dry_run = dry_run
         self.use_mock = use_mock
         self.interval_seconds = interval_seconds
-        self.source = source
 
-        # Initialize appropriate client based on source
-        if source == "nba_api":
-            self.injury_client = InjuryClient()
-            self.client = None  # StatPalClient not needed
-        else:
-            self.client = StatPalClient()
-            self.injury_client = None
+        # Initialize InjuryClient (uses nbainjuries package, requires Java)
+        self.injury_client = InjuryClient()
 
         self.repo = DatabaseRepository() if not dry_run else None
         self.rate_limiter = rate_limiter or RateLimiter(interval_seconds=interval_seconds)
@@ -323,50 +321,6 @@ class InjuryIngester:
 
     def _fetch_injuries(self, team_abbr: str) -> list[dict[str, Any]]:
         """
-        Fetch injuries for a team.
-
-        Args:
-            team_abbr: Team abbreviation
-
-        Returns:
-            List of raw injury dicts
-        """
-        if self.use_mock:
-            response = generate_mock_injuries(team_abbr)
-        elif self.source == "nba_api":
-            # Use nbainjuries package via InjuryClient
-            return self._fetch_injuries_nba_api(team_abbr)
-        else:
-            response = retry_with_backoff(
-                self.client.get_injuries_by_abbr,
-                args=(team_abbr,),
-                kwargs={"use_cache": False},
-                logger=logger,
-            )
-
-        # Extract injuries from various response formats
-        # Primary format: {"team": {"report": [...]}} - StatPal API structure
-        if "team" in response and isinstance(response["team"], dict):
-            team_data = response["team"]
-            report = team_data.get("report", [])
-            if report:
-                # Handle both single object and list of objects
-                # API returns dict when 1 injury, list when multiple
-                if isinstance(report, dict):
-                    return [report]
-                elif isinstance(report, list):
-                    return report
-                return []
-
-        # Fallback formats for backward compatibility
-        injuries = response.get("injuries") or response.get("players") or []
-        # Also handle single object case for fallback formats
-        if isinstance(injuries, dict):
-            return [injuries]
-        return injuries
-
-    def _fetch_injuries_nba_api(self, team_abbr: str) -> list[dict[str, Any]]:
-        """
         Fetch injuries for a team using nbainjuries package.
 
         Args:
@@ -377,8 +331,16 @@ class InjuryIngester:
 
         Note:
             nbainjuries doesn't provide player_id, only player_name.
-            The parser needs to handle this (generate ID from name hash).
+            The parser handles this by generating ID from name hash.
         """
+        if self.use_mock:
+            response = generate_mock_injuries(team_abbr)
+            injuries = response.get("injuries") or []
+            if isinstance(injuries, dict):
+                return [injuries]
+            return injuries
+
+        # Use nbainjuries package via InjuryClient
         injuries = retry_with_backoff(
             self.injury_client.get_team_injuries,
             args=(team_abbr,),
@@ -580,7 +542,9 @@ class InjuryIngester:
 
 def main():
     """Main entry point for injury ingestion CLI."""
-    parser = argparse.ArgumentParser(description="Ingest NBA injury reports from StatPal API or nba_api")
+    parser = argparse.ArgumentParser(
+        description="Ingest NBA injury reports using nbainjuries package (requires Java 8+)"
+    )
     parser.add_argument(
         "--season",
         type=int,
@@ -595,7 +559,7 @@ def main():
     parser.add_argument(
         "--mock",
         action="store_true",
-        help="Use mock data instead of calling API (for testing)",
+        help="Use mock data instead of calling API (for testing, no Java required)",
     )
     parser.add_argument(
         "--interval-seconds",
@@ -614,12 +578,6 @@ def main():
         action="store_true",
         help="Enable verbose logging",
     )
-    parser.add_argument(
-        "--source",
-        choices=["statpal", "nba_api"],
-        default="statpal",
-        help="Data source (default: statpal). nba_api uses nbainjuries package (requires Java 8+)",
-    )
 
     args = parser.parse_args()
 
@@ -630,7 +588,7 @@ def main():
     logger.info("NBA INJURY REPORT INGESTION")
     logger.info(f"Timestamp: {datetime.now().isoformat()}")
     logger.info(f"Season: {args.season}")
-    logger.info(f"Source: {args.source}")
+    logger.info("Source: nbainjuries (requires Java 8+)")
     logger.info("=" * 60)
 
     ingester = InjuryIngester(
@@ -638,7 +596,6 @@ def main():
         dry_run=args.dry_run,
         interval_seconds=args.interval_seconds,
         use_mock=args.mock,
-        source=args.source,
     )
 
     try:

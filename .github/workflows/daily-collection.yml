@@ -20,8 +20,7 @@ on:
         type: boolean
 
 env:
-  STATPAL_ACCESS_KEY: ${{ secrets.STATPAL_ACCESS_KEY }}
-  DATABASE_URL: ${{ secrets.DATABASE_URL }}
+  # Slack webhook for failure notifications (optional)
   SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 
 jobs:
@@ -36,11 +35,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
 
       - name: Install dependencies
         run: |
           python -m pip install -U pip
-          pip install -r requirements.txt
+          pip install .
 
       - name: Run daily collection
         id: collect
@@ -48,13 +48,21 @@ jobs:
           DAYS="${{ github.event.inputs.days || '7' }}"
           DRY_RUN="${{ github.event.inputs.dry_run || 'false' }}"
 
-          ARGS="--days $DAYS --notify-on-failure"
+          ARGS="--days $DAYS --notify-on-failure --skip-validation"
           if [ "$DRY_RUN" = "true" ]; then
             ARGS="$ARGS --dry-run"
           fi
 
           echo "Running: python -m scripts.collect_daily $ARGS"
           python -m scripts.collect_daily $ARGS
+
+      - name: Upload database artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nba-database-${{ github.run_number }}
+          path: nba_predictor.db
+          retention-days: 7
 
       - name: Notify on failure
         if: failure()

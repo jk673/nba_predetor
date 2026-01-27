@@ -6,12 +6,12 @@ used throughout the codebase for roster ingestion and other team-related operati
 """
 
 # Official NBA team abbreviations (30 teams)
-# Based on StatPal API team abbreviation format
+# Based on nba_api standard abbreviations
 NBA_TEAM_ABBREVIATIONS: list[str] = [
     # Eastern Conference - Atlantic Division
     "bos",  # Boston Celtics
-    "nj",  # Brooklyn Nets (StatPal API uses 'nj')
-    "ny",  # New York Knicks
+    "bkn",  # Brooklyn Nets
+    "nyk",  # New York Knicks
     "phi",  # Philadelphia 76ers
     "tor",  # Toronto Raptors
     # Eastern Conference - Central Division
@@ -25,15 +25,15 @@ NBA_TEAM_ABBREVIATIONS: list[str] = [
     "cha",  # Charlotte Hornets
     "mia",  # Miami Heat
     "orl",  # Orlando Magic
-    "wsh",  # Washington Wizards
+    "was",  # Washington Wizards
     # Western Conference - Northwest Division
     "den",  # Denver Nuggets
     "min",  # Minnesota Timberwolves
     "okc",  # Oklahoma City Thunder
     "por",  # Portland Trail Blazers
-    "utah",  # Utah Jazz
+    "uta",  # Utah Jazz
     # Western Conference - Pacific Division
-    "gs",  # Golden State Warriors
+    "gsw",  # Golden State Warriors
     "lac",  # Los Angeles Clippers
     "lal",  # Los Angeles Lakers
     "phx",  # Phoenix Suns
@@ -42,8 +42,8 @@ NBA_TEAM_ABBREVIATIONS: list[str] = [
     "dal",  # Dallas Mavericks
     "hou",  # Houston Rockets
     "mem",  # Memphis Grizzlies
-    "no",  # New Orleans Pelicans
-    "sa",  # San Antonio Spurs
+    "nop",  # New Orleans Pelicans
+    "sas",  # San Antonio Spurs
 ]
 
 # Frozen set for O(1) lookups
@@ -53,14 +53,14 @@ NBA_TEAM_ABBREVIATIONS_SET: frozenset[str] = frozenset(NBA_TEAM_ABBREVIATIONS)
 TEAM_FULL_NAMES = {
     "atl": "Atlanta Hawks",
     "bos": "Boston Celtics",
-    "nj": "Brooklyn Nets",
+    "bkn": "Brooklyn Nets",
     "cha": "Charlotte Hornets",
     "chi": "Chicago Bulls",
     "cle": "Cleveland Cavaliers",
     "dal": "Dallas Mavericks",
     "den": "Denver Nuggets",
     "det": "Detroit Pistons",
-    "gs": "Golden State Warriors",
+    "gsw": "Golden State Warriors",
     "hou": "Houston Rockets",
     "ind": "Indiana Pacers",
     "lac": "Los Angeles Clippers",
@@ -69,18 +69,18 @@ TEAM_FULL_NAMES = {
     "mia": "Miami Heat",
     "mil": "Milwaukee Bucks",
     "min": "Minnesota Timberwolves",
-    "no": "New Orleans Pelicans",
-    "ny": "New York Knicks",
+    "nop": "New Orleans Pelicans",
+    "nyk": "New York Knicks",
     "okc": "Oklahoma City Thunder",
     "orl": "Orlando Magic",
     "phi": "Philadelphia 76ers",
     "phx": "Phoenix Suns",
     "por": "Portland Trail Blazers",
-    "sa": "San Antonio Spurs",
+    "sas": "San Antonio Spurs",
     "sac": "Sacramento Kings",
     "tor": "Toronto Raptors",
-    "utah": "Utah Jazz",
-    "wsh": "Washington Wizards",
+    "uta": "Utah Jazz",
+    "was": "Washington Wizards",
 }
 
 

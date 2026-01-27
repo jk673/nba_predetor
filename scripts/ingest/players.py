@@ -1,29 +1,27 @@
 #!/usr/bin/env python3
 """
-Daily player roster ingestion from StatPal API or nba_api.
+Daily player roster ingestion from nba_api.
 
 Ingests player rosters for all 30 NBA teams with:
-- Rate limiting to respect API limits (~10 calls/hour)
+- Rate limiting to respect API limits
 - Team change tracking with history preservation
 - Configurable interval for production vs testing
 
 Acceptance Criteria:
 - [T1] Ingest ~450 players (30 teams x ~15 players) without duplicates
-- [T2] Store player_id, name, position, age, salary (nullable)
+- [T2] Store player_id, name, position, age, salary (nullable - nba_api doesn't provide salary)
 - [T3] Team change policy: KEEP HISTORY with effective_from/effective_to
-- [T4] Rate limit: ~10 team calls/hour, configurable interval
+- [T4] Rate limit: configurable interval between API calls
 
 Usage:
     python -m scripts.ingest.players --season 2025
     python -m scripts.ingest.players --season 2025 --dry-run
     python -m scripts.ingest.players --season 2025 --interval-seconds 0  # fast mode for tests
     python -m scripts.ingest.players --mock  # use mock data for testing
-    python -m scripts.ingest.players --source nba_api  # use nba_api (note: no salary data)
 
 Schedule:
     Designed to run daily via cron or GitHub Actions.
     Total runtime with default interval: ~3 hours (30 teams * 6 min spacing)
-    Note: nba_api source also requires 30 API calls (one per team)
 """
 
 import argparse
@@ -40,7 +38,6 @@ from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
 from src.nba_api_client import NbaApiClient
-from src.statpal.client import StatPalClient
 from src.teams import TEAM_FULL_NAMES, get_team_abbreviations, get_team_name
 from src.utils.rate_limiter import RateLimiter
 from src.utils.retry import retry_with_backoff
@@ -237,7 +234,6 @@ class PlayerRosterIngester:
         use_mock: bool = False,
         notify_webhook: str | None = None,
         rate_limiter: RateLimiter | None = None,
-        source: str = "statpal",
     ):
         """
         Initialize player roster ingester.
@@ -249,18 +245,13 @@ class PlayerRosterIngester:
             use_mock: If True, use mock data instead of API
             notify_webhook: Webhook URL for failure notifications
             rate_limiter: Optional rate limiter for API calls
-            source: Data source - "statpal" or "nba_api"
         """
         self.season = season
         self.dry_run = dry_run
         self.use_mock = use_mock
         self.interval_seconds = interval_seconds
-        self.source = source.lower()
 
-        if self.source == "nba_api":
-            self.client = NbaApiClient(rate_limit_seconds=0.6)
-        else:
-            self.client = StatPalClient()
+        self.client = NbaApiClient(rate_limit_seconds=0.6)
 
         self.repo = DatabaseRepository() if not dry_run else None
         self.rate_limiter = rate_limiter or RateLimiter(interval_seconds=interval_seconds)
@@ -272,7 +263,7 @@ class PlayerRosterIngester:
 
     def _fetch_roster(self, team_abbr: str) -> list[dict[str, Any]]:
         """
-        Fetch roster for a team.
+        Fetch roster for a team using nba_api.
 
         Args:
             team_abbr: Team abbreviation
@@ -285,34 +276,13 @@ class PlayerRosterIngester:
             # Extract players from mock response
             return response.get("players") or response.get("roster") or []
 
-        if self.source == "nba_api":
-            # nba_api returns list of player dicts directly
-            return retry_with_backoff(
-                self.client.get_team_roster,
-                args=(team_abbr,),
-                kwargs={"season": self.season},
-                logger=logger,
-            )
-
-        # StatPal path
-        response = retry_with_backoff(
-            self.client.get_roster_by_abbr,
+        # nba_api returns list of player dicts directly
+        return retry_with_backoff(
+            self.client.get_team_roster,
             args=(team_abbr,),
-            kwargs={"use_cache": False},
+            kwargs={"season": self.season},
             logger=logger,
         )
-
-        # Extract players from various response formats
-        # Primary format: {"team": {"player": [...]}} - StatPal API structure
-        if "team" in response and isinstance(response["team"], dict):
-            team_data = response["team"]
-            players = team_data.get("player", [])
-            if players:
-                return players
-
-        # Fallback formats for backward compatibility
-        players = response.get("players") or response.get("roster") or []
-        return players
 
     def _ingest_team(self, team_abbr: str) -> TeamIngestionStats:
         """
@@ -459,7 +429,7 @@ class PlayerRosterIngester:
 def main():
     """Main entry point for player roster ingestion CLI."""
     parser = argparse.ArgumentParser(
-        description="Ingest NBA player rosters from StatPal API or nba_api"
+        description="Ingest NBA player rosters from nba_api"
     )
     parser.add_argument(
         "--season",
@@ -494,12 +464,6 @@ def main():
         action="store_true",
         help="Enable verbose logging",
     )
-    parser.add_argument(
-        "--source",
-        choices=["statpal", "nba_api"],
-        default="statpal",
-        help="Data source: 'statpal' (default) or 'nba_api' (note: no salary data)",
-    )
 
     args = parser.parse_args()
 
@@ -510,7 +474,7 @@ def main():
     logger.info("NBA PLAYER ROSTER INGESTION")
     logger.info(f"Timestamp: {datetime.now().isoformat()}")
     logger.info(f"Season: {args.season}")
-    logger.info(f"Data source: {args.source}")
+    logger.info("Data source: nba_api")
     logger.info("=" * 60)
 
     ingester = PlayerRosterIngester(
@@ -518,7 +482,6 @@ def main():
         dry_run=args.dry_run,
         interval_seconds=args.interval_seconds,
         use_mock=args.mock,
-        source=args.source,
     )
 
     try:

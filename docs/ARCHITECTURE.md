@@ -1,14 +1,14 @@
 ## 개요
 
-이 프로젝트의 코어 패키지는 `src/` 아래에 있으며, **도메인 기준으로 모듈이 분리**되어 있습니다. 예측 파이프라인은 StatPal 데이터 수집 → Elo 베이스라인(P0) → 피처 추출 → (옵션) ML 보정 → DB 저장 흐름으로 동작합니다.
+이 프로젝트의 코어 패키지는 `src/` 아래에 있으며, **도메인 기준으로 모듈이 분리**되어 있습니다. 예측 파이프라인은 nba_api 데이터 수집 → Elo 베이스라인(P0) → 피처 추출 → (옵션) ML 보정 → DB 저장 흐름으로 동작합니다.
 
 ---
 
 ## 디렉터리 구조(도메인 분리)
 
-- `src/statpal/`
-  - StatPal **API client**
-  - **Pydantic 모델**(응답/도메인 모델)
+- `src/nba_api_client/`
+  - nba_api 및 nbainjuries **API client** (캐싱 포함)
+  - 팀 매퍼, 응답 파싱
 - `src/db/`
   - `schema.py`: **SQLAlchemy ORM 스키마**
   - `repository.py`: **Repository facade**(DB 접근 단일 진입점)
@@ -35,7 +35,7 @@
 - `dashboard/`
   - Streamlit UI: `dashboard/app.py`
 - `scripts/`, `scripts/ingest/`
-  - Ingestion/collection 스크립트(StatPal client 호출 → DB 적재)
+  - Ingestion/collection 스크립트(nba_api client 호출 → DB 적재)
 - `configs/`
   - 설정 파일(e.g. `configs/validation.yaml`)
 - `tests/`
@@ -48,7 +48,7 @@
 오케스트레이션: `src/predict/__init__.py`
 
 1. **게임 데이터 수집**
-   - StatPal에서 게임을 fetch (`src/statpal/`)
+   - nba_api에서 게임을 fetch (`src/nba_api_client/`)
 2. **Elo 베이스라인(P0) 계산**
    - `src/elo/engine.py`
 3. **피처 추출**

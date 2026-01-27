@@ -16,7 +16,7 @@ class RateLimiter:
     Rate limiter that enforces minimum interval between API calls.
 
     Default interval: 360 seconds (6 minutes) to stay within
-    ~10 calls/hour rate limit for StatPal API.
+    ~10 calls/hour rate limit for external APIs.
 
     Usage:
         limiter = RateLimiter(interval_seconds=360)

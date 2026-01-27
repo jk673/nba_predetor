@@ -1,7 +1,7 @@
 """
 Injury data client using nbainjuries package.
 
-Provides access to NBA injury reports as an alternative to StatPal API.
+Provides access to NBA injury reports using the nbainjuries package.
 
 Requirements:
 - nbainjuries package: pip install nbainjuries
@@ -117,7 +117,7 @@ class InjuryClient:
     """
     Client for fetching NBA injury data using nbainjuries package.
 
-    This is an alternative to StatPal API for injury data.
+    This provides injury data using the nbainjuries package.
     Requires Java 8+ runtime for the tabula-py dependency.
 
     Example:
