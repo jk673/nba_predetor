@@ -126,6 +126,20 @@ class NbaApiClient:
         roster = client.get_team_roster("atl", season=2024)
     """
 
+    # Custom headers to avoid blocks from NBA.com
+    DEFAULT_HEADERS = {
+        "Host": "stats.nba.com",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Accept-Encoding": "gzip, deflate, br",
+        "Connection": "keep-alive",
+        "Referer": "https://www.nba.com/",
+        "Origin": "https://www.nba.com",
+        "x-nba-stats-origin": "stats",
+        "x-nba-stats-token": "true",
+    }
+
     def __init__(
         self,
         rate_limit_seconds: float = 0.6,
@@ -133,6 +147,7 @@ class NbaApiClient:
         retry_delay: float = 2.0,
         cache_dir: Path | str | None = None,
         cache_ttl: int = 3600,
+        timeout: int = 60,
     ):
         """
         Initialize NBA API client.
@@ -143,11 +158,14 @@ class NbaApiClient:
             retry_delay: Base delay between retries in seconds (default 2.0)
             cache_dir: Directory for caching responses (default: cache/nba_api)
             cache_ttl: Cache time-to-live in seconds (default: 1 hour)
+            timeout: Request timeout in seconds (default: 60)
         """
         self.team_mapper = get_team_mapper()
         self.rate_limiter = RateLimiter(interval_seconds=rate_limit_seconds)
         self.max_retries = max_retries
         self.retry_delay = retry_delay
+        self.timeout = timeout
+        self.headers = self.DEFAULT_HEADERS.copy()
 
         # Caching configuration
         if cache_dir is None:
@@ -338,6 +356,8 @@ class NbaApiClient:
                 league_id="00",
                 season=season_str,
                 season_type="Regular Season",
+                headers=self.headers,
+                timeout=self.timeout,
             )
             return standings.get_data_frames()[0]
 
@@ -464,6 +484,8 @@ class NbaApiClient:
                 season=season_str,
                 season_type_all_star="Regular Season",
                 per_mode_detailed=per_mode,
+                headers=self.headers,
+                timeout=self.timeout,
             )
             return stats.get_data_frames()[0]
 
@@ -544,6 +566,8 @@ class NbaApiClient:
             roster = commonteamroster.CommonTeamRoster(
                 team_id=nba_team_id,
                 season=season_str,
+                headers=self.headers,
+                timeout=self.timeout,
             )
             return roster.get_data_frames()[0]
 
@@ -643,7 +667,11 @@ class NbaApiClient:
         logger.info(f"Fetching games for {date_str}...")
 
         def fetch():
-            scoreboard = scoreboardv2.ScoreboardV2(game_date=date_str)
+            scoreboard = scoreboardv2.ScoreboardV2(
+                game_date=date_str,
+                headers=self.headers,
+                timeout=self.timeout,
+            )
             return scoreboard.get_data_frames()
 
         frames = self._call_with_retry(fetch)
@@ -714,6 +742,8 @@ class NbaApiClient:
                 league_id_nullable="00",
                 season_nullable=season_str,
                 season_type_nullable=season_type,
+                headers=self.headers,
+                timeout=self.timeout,
             )
             return finder.get_data_frames()[0]
 
@@ -778,7 +808,11 @@ class NbaApiClient:
         logger.info(f"Fetching boxscore for game {game_id}...")
 
         def fetch():
-            boxscore = boxscoretraditionalv2.BoxScoreTraditionalV2(game_id=str(game_id))
+            boxscore = boxscoretraditionalv2.BoxScoreTraditionalV2(
+                game_id=str(game_id),
+                headers=self.headers,
+                timeout=self.timeout,
+            )
             return boxscore.get_data_frames()[0]
 
         df = self._call_with_retry(fetch)

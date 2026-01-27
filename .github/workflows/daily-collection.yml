@@ -26,7 +26,7 @@ env:
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
@@ -44,11 +44,12 @@ jobs:
 
       - name: Run daily collection
         id: collect
+        continue-on-error: true
         run: |
           DAYS="${{ github.event.inputs.days || '7' }}"
           DRY_RUN="${{ github.event.inputs.dry_run || 'false' }}"
 
-          ARGS="--days $DAYS --notify-on-failure --skip-validation"
+          ARGS="--days $DAYS --skip-validation"
           if [ "$DRY_RUN" = "true" ]; then
             ARGS="$ARGS --dry-run"
           fi
@@ -56,19 +57,51 @@ jobs:
           echo "Running: python -m scripts.collect_daily $ARGS"
           python -m scripts.collect_daily $ARGS
 
+      - name: Retry collection on failure
+        id: retry
+        if: steps.collect.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          echo "First attempt failed, waiting 60 seconds before retry..."
+          sleep 60
+
+          DAYS="${{ github.event.inputs.days || '7' }}"
+          DRY_RUN="${{ github.event.inputs.dry_run || 'false' }}"
+
+          ARGS="--days $DAYS --skip-validation"
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+
+          echo "Retrying: python -m scripts.collect_daily $ARGS"
+          python -m scripts.collect_daily $ARGS
+
       - name: Upload database artifact
-        if: success()
+        if: steps.collect.outcome == 'success' || steps.retry.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: nba-database-${{ github.run_number }}
           path: nba_predictor.db
           retention-days: 7
+          if-no-files-found: warn
+
+      - name: Set job status
+        run: |
+          if [ "${{ steps.collect.outcome }}" == "success" ] || [ "${{ steps.retry.outcome }}" == "success" ]; then
+            echo "Collection completed successfully"
+            exit 0
+          else
+            echo "Collection failed after retry"
+            echo "Note: NBA.com may be blocking GitHub Actions IPs"
+            echo "Consider running collection locally or using a self-hosted runner"
+            exit 1
+          fi
 
       - name: Notify on failure
         if: failure()
         run: |
           if [ -n "$SLACK_WEBHOOK_URL" ]; then
             curl -X POST -H 'Content-type: application/json' \
-              --data "{\"text\":\":x: *NBA Daily Collection Failed*\nWorkflow: ${{ github.workflow }}\nRun: ${{ github.run_id }}\nTriggered by: ${{ github.event_name }}\"}" \
+              --data "{\"text\":\":x: *NBA Daily Collection Failed*\nWorkflow: ${{ github.workflow }}\nRun: ${{ github.run_id }}\nNote: NBA.com may be blocking GitHub Actions IPs\"}" \
               "$SLACK_WEBHOOK_URL" || true
           fi
