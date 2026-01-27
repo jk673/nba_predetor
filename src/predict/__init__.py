@@ -19,6 +19,7 @@ from ..features.rolling import RollingStatsExtractor
 from ..features.roster import RosterPowerExtractor
 from ..models.predictor import ModelPredictor
 from ..nba_api_client import NbaApiClient
+from ..nba_api_client.team_mapper import get_team_mapper
 
 load_dotenv()
 
@@ -61,6 +62,41 @@ class TomorrowPredictor:
             logger.info(f"Loaded ML model: {model_path}")
         else:
             logger.warning(f"No ML model found at {model_path}. Using Elo P0 only.")
+
+        # Team ID mapping: NBA API ID -> internal DB ID
+        self._team_mapper = get_team_mapper()
+        self._nba_id_to_internal_id: dict[int, int] = {}
+
+    def _resolve_internal_team_id(self, nba_team_id: int) -> int | None:
+        """
+        Map NBA API team ID to internal database team ID.
+
+        Args:
+            nba_team_id: NBA API team ID (e.g., 1610612738 for Boston)
+
+        Returns:
+            Internal database team ID (teams.id), or None if not found
+        """
+        # Check cache first
+        if nba_team_id in self._nba_id_to_internal_id:
+            return self._nba_id_to_internal_id[nba_team_id]
+
+        try:
+            # Convert NBA API ID to abbreviation
+            abbr = self._team_mapper.nba_id_to_abbr(nba_team_id)
+
+            # Look up internal team by abbreviation
+            team = self.db_repo.get_team_by_abbreviation(abbr)
+            if team:
+                self._nba_id_to_internal_id[nba_team_id] = team.id
+                return team.id
+
+            logger.warning(f"Could not find internal team for NBA ID {nba_team_id} (abbr={abbr})")
+            return None
+
+        except ValueError as e:
+            logger.warning(f"Unknown NBA team ID {nba_team_id}: {e}")
+            return None
 
     def predict_game(
         self, game_id: int, home_team_id: int, away_team_id: int, game_date: datetime, season: int
@@ -184,9 +220,20 @@ class TomorrowPredictor:
         for game in games:
             try:
                 game_id = game.get("game_id")
-                home_team_id = game.get("home_team_id")
-                away_team_id = game.get("away_team_id")
+                nba_home_id = game.get("home_team_id")
+                nba_away_id = game.get("away_team_id")
                 game_date = game.get("game_date", target_date)
+
+                # Map NBA API team IDs to internal database IDs
+                home_team_id = self._resolve_internal_team_id(nba_home_id)
+                away_team_id = self._resolve_internal_team_id(nba_away_id)
+
+                if home_team_id is None or away_team_id is None:
+                    logger.warning(
+                        f"Skipping game {game_id}: could not map team IDs "
+                        f"(home={nba_home_id}, away={nba_away_id})"
+                    )
+                    continue
 
                 result = self.predict_game(
                     game_id,

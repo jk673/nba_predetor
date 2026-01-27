@@ -32,6 +32,7 @@ from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
 from src.nba_api_client import NbaApiClient
+from src.nba_api_client.team_mapper import get_team_mapper
 from src.utils.rate_limiter import RateLimiter
 from src.utils.retry import retry_with_backoff
 from src.validation.data_validator import run_validation
@@ -175,6 +176,42 @@ class DailyCollector:
         self.stats = CollectionStats()
         self._notification_sent = False  # Prevent duplicate notifications
 
+        # Team ID mapping: NBA API ID -> internal DB ID
+        self._team_mapper = get_team_mapper()
+        self._nba_id_to_internal_id: dict[int, int] = {}
+
+    def _resolve_internal_team_id(self, nba_team_id: int) -> int | None:
+        """
+        Map NBA API team ID to internal database team ID.
+
+        Args:
+            nba_team_id: NBA API team ID (e.g., 1610612738 for Boston)
+
+        Returns:
+            Internal database team ID (teams.id), or None if not found
+        """
+        # Check cache first
+        if nba_team_id in self._nba_id_to_internal_id:
+            return self._nba_id_to_internal_id[nba_team_id]
+
+        try:
+            # Convert NBA API ID to abbreviation
+            abbr = self._team_mapper.nba_id_to_abbr(nba_team_id)
+
+            # Look up internal team by abbreviation
+            if self.repo:
+                team = self.repo.get_team_by_abbreviation(abbr)
+                if team:
+                    self._nba_id_to_internal_id[nba_team_id] = team.id
+                    return team.id
+
+            logger.warning(f"Could not find internal team for NBA ID {nba_team_id} (abbr={abbr})")
+            return None
+
+        except ValueError as e:
+            logger.warning(f"Unknown NBA team ID {nba_team_id}: {e}")
+            return None
+
     def _get_dates_to_collect(self) -> list[date]:
         """Get the list of dates to process based on configured days."""
         today = date.today()
@@ -247,6 +284,25 @@ class DailyCollector:
                 # Normalize status
                 game_data["status"] = normalize_status(game_data.get("status"))
                 game_data["is_completed"] = is_game_finished(game_data["status"])
+
+                # Map NBA API team IDs to internal database IDs
+                nba_home_id = game_data.get("home_team_id")
+                nba_away_id = game_data.get("away_team_id")
+
+                internal_home_id = self._resolve_internal_team_id(nba_home_id)
+                internal_away_id = self._resolve_internal_team_id(nba_away_id)
+
+                if internal_home_id is None or internal_away_id is None:
+                    logger.warning(
+                        f"Skipping game {game_data['game_id']}: "
+                        f"could not map team IDs (home={nba_home_id}, away={nba_away_id})"
+                    )
+                    self.stats.errors += 1
+                    continue
+
+                # Replace NBA API IDs with internal database IDs
+                game_data["home_team_id"] = internal_home_id
+                game_data["away_team_id"] = internal_away_id
 
                 _should_upsert, action = self._should_upsert(game_data)
 

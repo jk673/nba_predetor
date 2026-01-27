@@ -238,7 +238,7 @@ def generate_mock_standings() -> list[dict[str, Any]]:
         ("Orlando Magic", "orl", "East", "Southeast"),
         ("Atlanta Hawks", "atl", "East", "Southeast"),
         ("Charlotte Hornets", "cha", "East", "Southeast"),
-        ("Washington Wizards", "wsh", "East", "Southeast"),
+        ("Washington Wizards", "was", "East", "Southeast"),
         # Western Conference
         ("Oklahoma City Thunder", "okc", "West", "Northwest"),
         ("Denver Nuggets", "den", "West", "Northwest"),
