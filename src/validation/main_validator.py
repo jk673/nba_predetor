@@ -13,7 +13,6 @@ Usage:
 
 Environment Variables:
     DATABASE_URL: Database connection URL (default: sqlite:///./nba_predictor.db)
-    STATPAL_API_KEY: API key for StatPal (for expected game count lookup)
 """
 
 import argparse

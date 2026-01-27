@@ -383,14 +383,13 @@ class TestDailyCollectionOrchestrator:
 
     def test_initialization_validates_environment(self, mock_db_repository, mock_rate_limiter):
         """Orchestrator validates environment on init."""
-        with patch.dict("os.environ", {"STATPAL_ACCESS_KEY": "test-key"}):
-            orchestrator = DailyCollectionOrchestrator(
-                dry_run=True,
-                use_mock=True,
-            )
+        orchestrator = DailyCollectionOrchestrator(
+            dry_run=True,
+            use_mock=True,
+        )
 
-            # Should complete without error
-            assert orchestrator.season > 2020
+        # Should complete without error
+        assert orchestrator.season > 2020
 
     def test_estimate_total_time(self, mock_db_repository, mock_rate_limiter):
         """Verify time estimation calculation."""

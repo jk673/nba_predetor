@@ -18,7 +18,7 @@ from ..features.rest import RestAdvantageExtractor
 from ..features.rolling import RollingStatsExtractor
 from ..features.roster import RosterPowerExtractor
 from ..models.predictor import ModelPredictor
-from ..statpal.client import StatPalClient
+from ..nba_api_client import NbaApiClient
 
 load_dotenv()
 
@@ -37,7 +37,7 @@ class TomorrowPredictor:
 
     def __init__(self):
         """Initialize predictor with all components."""
-        self.api_client = StatPalClient()
+        self.api_client = NbaApiClient(rate_limit_seconds=0.6)
         self.db_repo = DatabaseRepository()
         self.elo_engine = EloEngine(db_repo=self.db_repo)
 
@@ -168,8 +168,8 @@ class TomorrowPredictor:
 
         logger.info(f"Predicting games for {target_date.strftime('%Y-%m-%d')}")
 
-        # Fetch games from API
-        games = self.api_client.get_games(date=target_date)
+        # Fetch games from nba_api
+        games = self.api_client.get_games_for_date(target_date)
 
         if not games:
             logger.info("No games found for target date")
@@ -177,25 +177,33 @@ class TomorrowPredictor:
 
         logger.info(f"Found {len(games)} games to predict")
 
+        # Calculate season from target_date
+        season = target_date.year if target_date.month >= 10 else target_date.year - 1
+
         # Predict each game
         for game in games:
             try:
+                game_id = game.get("game_id")
+                home_team_id = game.get("home_team_id")
+                away_team_id = game.get("away_team_id")
+                game_date = game.get("game_date", target_date)
+
                 result = self.predict_game(
-                    game.game_id,
-                    game.home_team_id,
-                    game.away_team_id,
-                    game.game_date,
-                    game.season,
+                    game_id,
+                    home_team_id,
+                    away_team_id,
+                    game_date,
+                    season,
                 )
 
-                print(f"\nGame {game.game_id}:")
-                print(f"  Home Team: {game.home_team_id}")
-                print(f"  Away Team: {game.away_team_id}")
+                print(f"\nGame {game_id}:")
+                print(f"  Home Team: {home_team_id}")
+                print(f"  Away Team: {away_team_id}")
                 print(f"  Elo P0: {result['home_win_prob_elo']:.1%}")
                 print(f"  ML Adjusted: {result['home_win_prob_ml']:.1%}")
 
             except Exception as e:
-                logger.error(f"Failed to predict game {game.game_id}: {e}")
+                logger.error(f"Failed to predict game {game.get('game_id')}: {e}")
 
         logger.info("Prediction run complete")
 

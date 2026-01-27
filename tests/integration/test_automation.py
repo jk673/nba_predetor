@@ -219,7 +219,7 @@ class TestCronSchedule:
     def test_b_1_1_workflow_has_required_secrets(self, github_workflow_path: Path):
         """[B-1-1] Verify workflow references required secrets.
 
-        Criteria: STATPAL_ACCESS_KEY and SLACK_WEBHOOK_URL are referenced.
+        Criteria: SLACK_WEBHOOK_URL is referenced for failure notifications.
         """
         if not github_workflow_path.exists():
             pytest.skip("GitHub workflow file not found")
@@ -227,9 +227,6 @@ class TestCronSchedule:
         content = github_workflow_path.read_text()
 
         # Check for required secrets
-        assert "STATPAL_ACCESS_KEY" in content, (
-            "Workflow missing STATPAL_ACCESS_KEY secret reference"
-        )
         assert "SLACK_WEBHOOK_URL" in content, (
             "Workflow missing SLACK_WEBHOOK_URL secret reference for failure notifications"
         )

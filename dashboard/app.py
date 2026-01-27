@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.db.repository import DatabaseRepository
 from src.elo.engine import EloEngine
-from src.statpal.client import StatPalClient
+from src.nba_api_client import NbaApiClient
 
 st.set_page_config(
     page_title="NBA Win Predictor",
@@ -30,7 +30,7 @@ st.set_page_config(
 @st.cache_resource
 def get_components():
     """Initialize components (cached)."""
-    api_client = StatPalClient()
+    api_client = NbaApiClient(rate_limit_seconds=0.6)
     db_repo = DatabaseRepository()
     elo_engine = EloEngine(db_repo=db_repo)
     return api_client, db_repo, elo_engine
@@ -92,13 +92,13 @@ def main():
 
             # Show sample game fetch
             if st.button("Fetch Games for This Date"):
-                games = api_client.get_games(
-                    date=datetime.combine(prediction_date, datetime.min.time())
+                games = api_client.get_games_for_date(
+                    datetime.combine(prediction_date, datetime.min.time())
                 )
                 if games:
                     st.success(f"Found {len(games)} games")
                     for game in games:
-                        st.write(f"Game {game.game_id}: {game.away_team_id} @ {game.home_team_id}")
+                        st.write(f"Game {game.get('game_id')}: {game.get('away_team_id')} @ {game.get('home_team_id')}")
                 else:
                     st.warning("No games found for this date")
 

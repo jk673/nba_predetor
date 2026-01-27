@@ -3,9 +3,10 @@ Injury impact feature extraction.
 """
 
 import logging
+from typing import Any
 
-from ..statpal.client import StatPalClient
-from ..statpal.models import Player
+from ..db.repository import DatabaseRepository
+from ..nba_api_client import InjuryClient, NbaApiClient
 
 logger = logging.getLogger(__name__)
 
@@ -17,14 +18,23 @@ class InjuryFeatureExtractor:
     Calculates impact of injured players based on their importance to the team.
     """
 
-    def __init__(self, api_client: StatPalClient | None = None):
+    def __init__(
+        self,
+        api_client: NbaApiClient | None = None,
+        injury_client: InjuryClient | None = None,
+        db_repo: DatabaseRepository | None = None,
+    ):
         """
         Initialize injury feature extractor.
 
         Args:
-            api_client: StatPal API client for fetching player data
+            api_client: NbaApiClient for roster data
+            injury_client: InjuryClient for current injury reports
+            db_repo: DatabaseRepository for team ID to abbreviation mapping
         """
-        self.api_client = api_client or StatPalClient()
+        self.api_client = api_client or NbaApiClient()
+        self.injury_client = injury_client or InjuryClient()
+        self.db_repo = db_repo or DatabaseRepository()
 
     def calculate_injury_impact(self, team_id: int) -> float:
         """
@@ -39,16 +49,22 @@ class InjuryFeatureExtractor:
             Injury impact score (0.0 = no injuries, higher = worse)
         """
         try:
-            injured_players = self.api_client.get_injured_players(team_id=team_id)
+            team = self.db_repo.get_team_by_id(team_id)
+            if not team:
+                logger.warning(f"Unknown team_id {team_id} for injury impact")
+                return 0.0
+
+            team_abbr = team.abbreviation.lower() if team.abbreviation else team.team_id
+            injured_players = self.injury_client.get_team_injuries(team_abbr)
 
             if not injured_players:
                 return 0.0
 
             # Get full roster to calculate percentage
-            roster = self.api_client.get_team_roster(team_id)
+            roster = self.api_client.get_team_roster(team_abbr)
 
             if not roster:
-                logger.warning(f"Could not fetch roster for team {team_id}")
+                logger.warning(f"Could not fetch roster for team {team_abbr}")
                 return 0.0
 
             # Simple metric: percentage of injured players
@@ -59,7 +75,7 @@ class InjuryFeatureExtractor:
             impact = injury_rate * 10.0  # Scale to 0-10 range
 
             logger.debug(
-                f"Team {team_id}: {len(injured_players)}/{len(roster)} injured, impact={impact:.2f}"
+                f"Team {team_abbr}: {len(injured_players)}/{len(roster)} injured, impact={impact:.2f}"
             )
 
             return impact
@@ -68,7 +84,7 @@ class InjuryFeatureExtractor:
             logger.error(f"Failed to calculate injury impact for team {team_id}: {e}")
             return 0.0
 
-    def get_injured_top_players(self, team_id: int, top_n: int = 5) -> list[Player]:
+    def get_injured_top_players(self, team_id: int, top_n: int = 5) -> list[dict[str, Any]]:
         """
         Get injured players who are among the team's top performers.
 
@@ -80,7 +96,12 @@ class InjuryFeatureExtractor:
             List of injured top players
         """
         try:
-            injured_players = self.api_client.get_injured_players(team_id=team_id)
+            team = self.db_repo.get_team_by_id(team_id)
+            if not team:
+                return []
+
+            team_abbr = team.abbreviation.lower() if team.abbreviation else team.team_id
+            injured_players = self.injury_client.get_team_injuries(team_abbr)
 
             # In a real implementation, would rank by player stats/importance
             # For now, return all injured players (limited to top_n)

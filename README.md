@@ -1,10 +1,10 @@
 # NBA Predictor
 
-NBA game win probability system that ingests StatPal data (plus optional nba_api/nbainjuries fallbacks) into a local database, computes Elo baselines, optionally applies ML corrections, and serves predictions via a CLI runner and Streamlit dashboard.
+NBA game win probability system that ingests data from nba_api and nbainjuries into a local database, computes Elo baselines, optionally applies ML corrections, and serves predictions via a CLI runner and Streamlit dashboard.
 
 ## Goals and pipeline
 
-1. Ingest games, standings, rosters, player stats, and injuries from StatPal (with optional nba_api/nbainjuries sources).
+1. Ingest games, standings, rosters, player stats, and injuries from nba_api (injuries via nbainjuries package).
 2. Store data in SQLite (default) or another SQLAlchemy-supported database.
 3. Compute Elo ratings and base win probability (P0).
 4. Build matchup features (injury, roster power, head to head, rest, rolling stats).
@@ -13,8 +13,8 @@ NBA game win probability system that ingests StatPal data (plus optional nba_api
 
 ## Current capabilities
 
-- StatPal API client with retry, backoff, and caching.
-- nba_api and nbainjuries clients for standings and injuries (optional).
+- nba_api client for games, standings, rosters, and player stats (with caching).
+- nbainjuries client for injury reports (requires Java 8+).
 - Batch collection scripts (daily, backfill, standings, player stats, injuries).
 - SQLite schema plus Alembic migrations and DDL-based initializer.
 - Elo engine and feature extractors for H2H, rest, roster power, injuries, and rolling stats.
@@ -27,8 +27,7 @@ Note on ML: the prediction runner expects a `src/models/predictor.py` module and
 
 ```
 src/
-  statpal/          StatPal API client and Pydantic models
-  nba_api_client/   nba_api + nbainjuries adapters (optional sources)
+  nba_api_client/   nba_api + nbainjuries adapters (with caching)
   db/               SQLAlchemy schema, repository, DDL scripts, init helpers
   elo/              Elo calculator and engine
   features/         Feature extractors (injury, roster, H2H, rest, rolling)
@@ -55,7 +54,6 @@ alembic/             Migrations
 reports/             Validation reports (JSON/HTML)
 tests/               Pytest suite
 docs/                Architecture, schema, migrations, and references
-STATPAL_API.md       StatPal API reference
 ```
 
 ## Setup
@@ -68,20 +66,13 @@ source .venv/bin/activate
 pip install -e .[dev]
 ```
 
-Optional extras:
-
-```bash
-pip install -e .[dev,injuries]  # nbainjuries-based injury ingestion (requires Java 8+)
-pip install nba_api            # standings via nba_api (--source nba_api)
-```
+Note: Injury ingestion requires Java 8+ for the nbainjuries package. Use `--mock` flag for testing without Java.
 
 ## Configuration
 
 Create a `.env` file with the settings you need:
 
 ```bash
-STATPAL_ACCESS_KEY=your_api_key
-STATPAL_BASE_URL=https://api.statpal.com
 DATABASE_URL=sqlite:///./nba_predictor.db
 SEASON=2024
 MODEL_TYPE=lightgbm
@@ -131,7 +122,6 @@ Standings:
 
 ```bash
 python -m scripts.collect_standings
-python -m scripts.collect_standings --source nba_api
 ```
 
 End to end daily pipeline (rate limited):
@@ -192,7 +182,7 @@ pytest -q
 
 ## Docs
 
-- `STATPAL_API.md` for StatPal endpoint references.
 - `docs/ARCHITECTURE.md` for system overview.
 - `docs/schema/schema_design.md` for schema details.
 - `docs/migrations/README.md` for Alembic usage and migration workflows.
+- `.claude/skills/nba-api/SKILL.md` for nba_api usage reference.

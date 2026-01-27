@@ -30,7 +30,7 @@ NBA Win Predictor 프로젝트의 데이터 파이프라인이 프로덕션 환�
 - **OS**: Windows + WSL2 (Ubuntu 24.04)
 - **Python**: 3.12.3
 - **Database**: SQLite (`/home/chun/work/nba_predetor/nba_predictor.db`)
-- **API**: StatPal Sports Data API
+- **API**: nba_api (official NBA stats API wrapper)
 - **CI/CD**: GitHub Actions
 
 ---

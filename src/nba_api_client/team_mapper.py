@@ -15,8 +15,8 @@ from nba_api.stats.static import teams
 logger = logging.getLogger(__name__)
 
 
-# Map project-specific abbreviations to standard NBA abbreviations
-# Used for StatPal compatibility
+# Map project-specific abbreviations to standard NBA abbreviations.
+# nba_api abbreviations are now canonical; legacy aliases remain for migration.
 PROJECT_ABBR_TO_NBA: dict[str, str] = {
     # Standard mappings (lowercase -> uppercase)
     "atl": "ATL",
@@ -49,7 +49,7 @@ PROJECT_ABBR_TO_NBA: dict[str, str] = {
     "tor": "TOR",
     "uta": "UTA",
     "was": "WAS",
-    # StatPal-specific abbreviations
+    # Legacy aliases for migration
     "nj": "BKN",  # Brooklyn Nets (formerly New Jersey)
     "gs": "GSW",  # Golden State Warriors
     "no": "NOP",  # New Orleans Pelicans

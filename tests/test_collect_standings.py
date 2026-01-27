@@ -17,7 +17,6 @@ from unittest.mock import Mock, patch
 import pytest
 
 from scripts.collect_standings import (
-    API_TEAM_ID_TO_ABBR,
     EXPECTED_TEAM_COUNT,
     CollectionStats,
     StandingsCollector,
@@ -29,64 +28,84 @@ from scripts.collect_standings import (
 )
 from src.db.repository import DatabaseRepository
 
-# Real StatPal API team IDs for testing (subset)
-SAMPLE_API_IDS = list(API_TEAM_ID_TO_ABBR.keys())[:30]
+# Test-only mapping of team IDs to abbreviations (for mock data generation)
+TEST_TEAM_ID_TO_ABBR = {
+    1: "atl", 2: "bos", 3: "bkn", 4: "cha", 5: "chi",
+    6: "cle", 7: "dal", 8: "den", 9: "det", 10: "gsw",
+    11: "hou", 12: "ind", 13: "lac", 14: "lal", 15: "mem",
+    16: "mia", 17: "mil", 18: "min", 19: "nop", 20: "nyk",
+    21: "okc", 22: "orl", 23: "phi", 24: "phx", 25: "por",
+    26: "sac", 27: "sas", 28: "tor", 29: "uta", 30: "was",
+}
+
+# Test team IDs for mock data
+SAMPLE_API_IDS = list(TEST_TEAM_ID_TO_ABBR.keys())[:30]
 
 
-# Sample API response data for testing
+# Sample API response data for testing (matches nba_api format)
 def create_sample_team(
-    team_id: int,
+    team_abbr: str,
     name: str,
     conference: str,
     division: str,
     wins: int = 15,
     losses: int = 10,
-    home: str = "10-3",
-    away: str = "5-7",
-    last_10: str = "7-3",
-    streak: str = "W3",
-    gb: str = "2.5",
+    home_wins: int = 10,
+    home_losses: int = 3,
+    away_wins: int = 5,
+    away_losses: int = 7,
+    last_10_wins: int = 7,
+    last_10_losses: int = 3,
+    streak_type: str = "W",
+    streak_length: int = 3,
+    games_behind: float = 2.5,
     rank_conference: int = 3,
+    rank_overall: int = 5,
 ) -> dict:
-    """Create a sample team dict for testing."""
+    """Create a sample team dict for testing in nba_api format."""
     return {
-        "team_id": team_id,
-        "name": name,
+        "team_abbr": team_abbr,
+        "team_name": name,
         "conference": conference,
         "division": division,
         "wins": wins,
         "losses": losses,
-        "w": wins,
-        "l": losses,
-        "home": home,
-        "away": away,
-        "last_10": last_10,
-        "streak": streak,
-        "gb": gb,
+        "win_pct": wins / (wins + losses) if (wins + losses) > 0 else 0,
+        "home_wins": home_wins,
+        "home_losses": home_losses,
+        "away_wins": away_wins,
+        "away_losses": away_losses,
+        "last_10_wins": last_10_wins,
+        "last_10_losses": last_10_losses,
+        "streak_type": streak_type,
+        "streak_length": streak_length,
+        "games_behind": games_behind,
         "rank_conference": rank_conference,
+        "rank_overall": rank_overall,
     }
 
 
-def create_30_teams_response() -> dict:
-    """Create a mock API response with 30 teams using real StatPal API IDs."""
+def create_30_teams_response() -> list[dict]:
+    """Create a mock API response with 30 teams in nba_api format."""
     teams = []
     east_divisions = ["Atlantic", "Central", "Southeast"]
     west_divisions = ["Northwest", "Pacific", "Southwest"]
 
-    # Use real API IDs from the mapping
-    api_ids = list(API_TEAM_ID_TO_ABBR.keys())
+    # Get team abbreviations from the mapping
+    abbrs = list(TEST_TEAM_ID_TO_ABBR.values())
 
     # 15 Eastern Conference teams
     for i in range(15):
         teams.append(
             create_sample_team(
-                team_id=api_ids[i],
+                team_abbr=abbrs[i],
                 name=f"East Team {i + 1}",
                 conference="East",
                 division=east_divisions[i % 3],
                 wins=20 - i,
                 losses=10 + i,
                 rank_conference=i + 1,
+                rank_overall=i + 1,
             )
         )
 
@@ -94,22 +113,23 @@ def create_30_teams_response() -> dict:
     for i in range(15):
         teams.append(
             create_sample_team(
-                team_id=api_ids[i + 15],
+                team_abbr=abbrs[i + 15],
                 name=f"West Team {i + 1}",
                 conference="West",
                 division=west_divisions[i % 3],
                 wins=22 - i,
                 losses=8 + i,
                 rank_conference=i + 1,
+                rank_overall=i + 16,
             )
         )
 
-    return {"standings": teams}
+    return teams
 
 
 def populate_test_teams(repo: DatabaseRepository) -> None:
-    """Pre-populate teams table with teams matching API_TEAM_ID_TO_ABBR mapping."""
-    for api_id, abbr in API_TEAM_ID_TO_ABBR.items():
+    """Pre-populate teams table with teams matching TEST_TEAM_ID_TO_ABBR mapping."""
+    for api_id, abbr in TEST_TEAM_ID_TO_ABBR.items():
         repo.upsert_team({
             "team_id": abbr,  # Use abbreviation as team_id
             "name": f"Team {abbr.upper()}",
@@ -439,12 +459,11 @@ class TestT5SafeParsingAndValidation:
         """Test that non-30 team count logs warning but continues."""
         collector = StandingsCollector(dry_run=True)
 
-        # Response with only 5 teams
-        mock_response = {
-            "standings": [
-                create_sample_team(i, f"Team {i}", "East", "Atlantic") for i in range(1, 6)
-            ]
-        }
+        # Response with only 5 teams (list, not dict)
+        abbrs = list(TEST_TEAM_ID_TO_ABBR.values())
+        mock_response = [
+            create_sample_team(abbrs[i], f"Team {i}", "East", "Atlantic") for i in range(5)
+        ]
 
         with patch.object(collector.client, "get_standings", return_value=mock_response):
             stats = collector.collect()
@@ -456,7 +475,7 @@ class TestT5SafeParsingAndValidation:
         """Test that empty response raises error."""
         collector = StandingsCollector(dry_run=True)
 
-        mock_response = {"standings": []}
+        mock_response = []  # Empty list
 
         with patch.object(collector.client, "get_standings", return_value=mock_response):
             with pytest.raises(ValueError, match="No teams found"):
@@ -466,22 +485,24 @@ class TestT5SafeParsingAndValidation:
         """Test that null fields are handled gracefully."""
         collector = StandingsCollector(dry_run=True)
 
-        mock_response = {
-            "standings": [
-                {
-                    "team_id": 1,
-                    "name": "Test Team",
-                    "conference": "East",
-                    "division": "Atlantic",
-                    "wins": None,  # Null field
-                    "losses": None,
-                    "home": None,
-                    "away": None,
-                    "last_10": None,
-                    "streak": None,
-                }
-            ]
-        }
+        mock_response = [
+            {
+                "team_abbr": "bos",
+                "team_name": "Test Team",
+                "conference": "East",
+                "division": "Atlantic",
+                "wins": None,  # Null field
+                "losses": None,
+                "home_wins": None,
+                "home_losses": None,
+                "away_wins": None,
+                "away_losses": None,
+                "last_10_wins": None,
+                "last_10_losses": None,
+                "streak_type": None,
+                "streak_length": None,
+            }
+        ]
 
         with patch.object(collector.client, "get_standings", return_value=mock_response):
             stats = collector.collect()
@@ -493,18 +514,16 @@ class TestT5SafeParsingAndValidation:
         """Test that invalid conference value causes record to be skipped."""
         collector = StandingsCollector(dry_run=True)
 
-        mock_response = {
-            "standings": [
-                {
-                    "team_id": 1,
-                    "name": "Test Team",
-                    "conference": "North",  # Invalid
-                    "division": "Atlantic",
-                    "wins": 10,
-                    "losses": 5,
-                }
-            ]
-        }
+        mock_response = [
+            {
+                "team_abbr": "bos",
+                "team_name": "Test Team",
+                "conference": "North",  # Invalid
+                "division": "Atlantic",
+                "wins": 10,
+                "losses": 5,
+            }
+        ]
 
         with patch.object(collector.client, "get_standings", return_value=mock_response):
             stats = collector.collect()
@@ -585,9 +604,9 @@ class TestT6UpsertNoDuplicates:
         with patch.object(collector_with_db.client, "get_standings", return_value=initial_response):
             collector_with_db.collect()
 
-        # Modify one team's wins
+        # Modify one team's wins (list format)
         modified_response = create_30_teams_response()
-        modified_response["standings"][0]["wins"] = 99
+        modified_response[0]["wins"] = 99
 
         with patch.object(
             collector_with_db.client, "get_standings", return_value=modified_response
@@ -609,15 +628,16 @@ class TestT6UpsertNoDuplicates:
     def test_upsert_updates_existing_record(self, collector_with_db):
         """Test that upsert updates the actual values in database."""
         initial_response = create_30_teams_response()
-        # Set wins=10 and adjust home/away to match (e.g., 5-2 home, 5-3 away = 10 wins)
-        initial_response["standings"][0]["wins"] = 10
-        initial_response["standings"][0]["losses"] = 5
-        initial_response["standings"][0]["home"] = "5-2"
-        initial_response["standings"][0]["away"] = "5-3"
+        # Set wins=10 (list format)
+        initial_response[0]["wins"] = 10
+        initial_response[0]["losses"] = 5
+        initial_response[0]["home_wins"] = 5
+        initial_response[0]["home_losses"] = 2
+        initial_response[0]["away_wins"] = 5
+        initial_response[0]["away_losses"] = 3
 
-        # Get the first API ID and its corresponding internal team ID
-        first_api_id = list(API_TEAM_ID_TO_ABBR.keys())[0]
-        first_abbr = API_TEAM_ID_TO_ABBR[first_api_id]
+        # Get the first abbreviation and its corresponding internal team ID
+        first_abbr = list(TEST_TEAM_ID_TO_ABBR.values())[0]
         first_team = collector_with_db.repo.get_team_by_abbreviation(first_abbr)
         first_team_id = first_team.id
 
@@ -633,12 +653,14 @@ class TestT6UpsertNoDuplicates:
         assert initial_standing is not None
         assert initial_standing.wins == 10
 
-        # Update with new value - keep home/away consistent
+        # Update with new value
         modified_response = create_30_teams_response()
-        modified_response["standings"][0]["wins"] = 25
-        modified_response["standings"][0]["losses"] = 10
-        modified_response["standings"][0]["home"] = "15-3"
-        modified_response["standings"][0]["away"] = "10-7"
+        modified_response[0]["wins"] = 25
+        modified_response[0]["losses"] = 10
+        modified_response[0]["home_wins"] = 15
+        modified_response[0]["home_losses"] = 3
+        modified_response[0]["away_wins"] = 10
+        modified_response[0]["away_losses"] = 7
 
         with patch.object(
             collector_with_db.client, "get_standings", return_value=modified_response
@@ -655,213 +677,8 @@ class TestT6UpsertNoDuplicates:
         assert updated_standing is not None
         assert updated_standing.wins == 25
 
-
-class TestNestedApiResponseParsing:
-    """Tests for nested API response structure: standings.tournament.league[].division[].team[]."""
-
-    def test_extract_teams_from_nested_structure(self):
-        """Test extracting teams from nested tournament structure."""
-        collector = StandingsCollector(dry_run=True)
-
-        # Simulated actual StatPal API response structure
-        nested_response = {
-            "standings": {
-                "tournament": {
-                    "league": [
-                        {
-                            "name": "Eastern Conference",
-                            "division": [
-                                {
-                                    "name": "Atlantic",
-                                    "team": [
-                                        {
-                                            "team_id": 1,
-                                            "name": "Boston Celtics",
-                                            "won": 35,
-                                            "lost": 10,
-                                            "home": "20-3",
-                                            "away": "15-7",
-                                            "last_10": "8-2",
-                                            "streak": "W5",
-                                            "gb": "-",
-                                        },
-                                        {
-                                            "team_id": 2,
-                                            "name": "New York Knicks",
-                                            "won": 28,
-                                            "lost": 17,
-                                            "home": "15-5",
-                                            "away": "13-12",
-                                            "last_10": "6-4",
-                                            "streak": "L1",
-                                            "gb": "7.0",
-                                        },
-                                    ],
-                                },
-                                {
-                                    "name": "Central",
-                                    "team": [
-                                        {
-                                            "team_id": 3,
-                                            "name": "Cleveland Cavaliers",
-                                            "won": 32,
-                                            "lost": 13,
-                                            "home": "18-4",
-                                            "away": "14-9",
-                                            "last_10": "7-3",
-                                            "streak": "W2",
-                                            "gb": "3.0",
-                                        },
-                                    ],
-                                },
-                            ],
-                        },
-                        {
-                            "name": "Western Conference",
-                            "division": [
-                                {
-                                    "name": "Pacific",
-                                    "team": [
-                                        {
-                                            "team_id": 4,
-                                            "name": "Golden State Warriors",
-                                            "won": 25,
-                                            "lost": 20,
-                                            "home": "14-8",
-                                            "away": "11-12",
-                                            "last_10": "5-5",
-                                            "streak": "L2",
-                                            "gb": "-",
-                                        },
-                                    ],
-                                },
-                            ],
-                        },
-                    ]
-                }
-            }
-        }
-
-        teams = collector._extract_teams_from_response(nested_response)
-
-        assert len(teams) == 4
-
-        # Verify conference was set from parent
-        boston = next(t for t in teams if t["name"] == "Boston Celtics")
-        assert boston["conference"] == "East"
-        assert boston["division"] == "Atlantic"
-
-        warriors = next(t for t in teams if t["name"] == "Golden State Warriors")
-        assert warriors["conference"] == "West"
-        assert warriors["division"] == "Pacific"
-
-    def test_extract_teams_uses_won_lost_fields(self):
-        """Test that 'won' and 'lost' field names are supported."""
-        collector = StandingsCollector(dry_run=False)
-        collector.repo = DatabaseRepository("sqlite:///:memory:")
-        populate_test_teams(collector.repo)
-
-        # Use real API ID for Boston Celtics
-        boston_api_id = 2566  # BOS in API_TEAM_ID_TO_ABBR
-
-        response = {
-            "standings": {
-                "tournament": {
-                    "league": [
-                        {
-                            "name": "Eastern Conference",
-                            "division": [
-                                {
-                                    "name": "Atlantic",
-                                    "team": [
-                                        {
-                                            "team_id": boston_api_id,
-                                            "name": "Boston Celtics",
-                                            "won": 35,  # Using "won" instead of "wins"
-                                            "lost": 10,  # Using "lost" instead of "losses"
-                                        },
-                                    ],
-                                },
-                            ],
-                        },
-                    ]
-                }
-            }
-        }
-
-        teams = collector._extract_teams_from_response(response)
-        assert len(teams) == 1
-
-        # Parse the team and verify wins/losses are extracted correctly
-        standing = collector._parse_team_standing(teams[0], 1)
-        assert standing is not None
-        assert standing["wins"] == 35
-        assert standing["losses"] == 10
-
-    def test_fallback_to_flat_list_when_no_nested_structure(self):
-        """Test that flat list format still works (backward compatibility)."""
-        collector = StandingsCollector(dry_run=True)
-
-        flat_response = {
-            "standings": [
-                {"team_id": 1, "name": "Team 1", "conference": "East", "wins": 20, "losses": 10},
-                {"team_id": 2, "name": "Team 2", "conference": "West", "wins": 18, "losses": 12},
-            ]
-        }
-
-        teams = collector._extract_teams_from_response(flat_response)
-
-        assert len(teams) == 2
-        assert teams[0]["wins"] == 20
-        assert teams[1]["wins"] == 18
-
-    def test_full_collection_with_nested_structure(self):
-        """Integration test: collection with nested API structure."""
-        collector = StandingsCollector(dry_run=False)
-        collector.repo = DatabaseRepository("sqlite:///:memory:")
-        populate_test_teams(collector.repo)
-
-        # Use real API IDs for the test
-        api_ids = list(API_TEAM_ID_TO_ABBR.keys())[:5]
-
-        # Simplified nested response with 5 teams
-        nested_response = {
-            "standings": {
-                "tournament": {
-                    "league": [
-                        {
-                            "name": "Eastern Conference",
-                            "division": [
-                                {
-                                    "name": "Atlantic",
-                                    "team": [
-                                        {
-                                            "team_id": api_ids[i],
-                                            "name": f"East Team {i + 1}",
-                                            "won": 30 - i,
-                                            "lost": 10 + i,
-                                            "home": "15-5",
-                                            "away": "15-5",
-                                            "last_10": "7-3",
-                                            "streak": "W3",
-                                            "gb": "-" if i == 0 else str(i),
-                                        }
-                                        for i in range(5)
-                                    ],
-                                },
-                            ],
-                        },
-                    ]
-                }
-            }
-        }
-
-        with patch.object(collector.client, "get_standings", return_value=nested_response):
-            stats = collector.collect()
-
-        assert stats.teams_fetched == 5
-        # All should have East conference
-        assert stats.validation_errors == 0
+# NOTE: TestNestedApiResponseParsing was removed during the StatPal -> nba_api migration
+# The nested API response parsing was StatPal-specific and is no longer needed.
 
 
 class TestStatsLogging:
@@ -973,7 +790,7 @@ class TestNbaApiSource:
     @pytest.fixture
     def nba_api_collector(self):
         """Create collector configured to use nba_api source."""
-        collector = StandingsCollector(dry_run=False, source="nba_api")
+        collector = StandingsCollector(dry_run=False)
         collector.repo = DatabaseRepository("sqlite:///:memory:")
         # Pre-populate teams with standard abbreviations
         self._populate_nba_api_teams(collector.repo)
@@ -1089,19 +906,12 @@ class TestNbaApiSource:
 
         return standings
 
-    def test_source_nba_api_creates_correct_client(self):
-        """Test that source='nba_api' creates NbaApiClient."""
+    def test_collector_creates_nba_api_client(self):
+        """Test that collector creates NbaApiClient."""
         from src.nba_api_client import NbaApiClient
 
-        collector = StandingsCollector(dry_run=True, source="nba_api")
+        collector = StandingsCollector(dry_run=True)
         assert isinstance(collector.client, NbaApiClient)
-
-    def test_source_statpal_creates_statpal_client(self):
-        """Test that source='statpal' (default) creates StatPalClient."""
-        from src.statpal.client import StatPalClient
-
-        collector = StandingsCollector(dry_run=True, source="statpal")
-        assert isinstance(collector.client, StatPalClient)
 
     def test_nba_api_30_teams_stored(self, nba_api_collector):
         """Test that 30 teams are stored from nba_api source."""
@@ -1174,8 +984,8 @@ class TestNbaApiSource:
         )
         assert count == 30
 
-    def test_process_nba_api_standings_maps_team_id(self, nba_api_collector):
-        """Test that _process_nba_api_standings maps team_abbr to internal team_id."""
+    def test_process_standings_maps_team_id(self, nba_api_collector):
+        """Test that _process_standings maps team_abbr to internal team_id."""
         mock_standings = [
             {
                 "team_abbr": "bos",
@@ -1199,7 +1009,7 @@ class TestNbaApiSource:
             }
         ]
 
-        processed = nba_api_collector._process_nba_api_standings(mock_standings)
+        processed = nba_api_collector._process_standings(mock_standings)
 
         assert len(processed) == 1
         # team_id should be internal integer ID, not abbreviation
@@ -1209,7 +1019,7 @@ class TestNbaApiSource:
 
     def test_nba_api_dry_run_mode(self):
         """Test that dry-run mode works with nba_api source."""
-        collector = StandingsCollector(dry_run=True, source="nba_api")
+        collector = StandingsCollector(dry_run=True)
 
         mock_standings = [
             {
