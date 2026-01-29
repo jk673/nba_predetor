@@ -292,7 +292,10 @@ class TestPlayerStatsIngester:
         )
         ingester.repo = repo
 
-        stats = ingester.ingest_all()
+        mock_stats = _create_nba_api_mock_player_stats(num_players=15)
+
+        with patch.object(ingester.client, "get_all_player_stats", return_value=mock_stats):
+            stats = ingester.ingest_all()
 
         # Should have fetched players from mock data
         assert stats.total_players_fetched > 0

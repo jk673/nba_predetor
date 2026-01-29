@@ -134,6 +134,7 @@ dmypy.json
 data/
 models/
 *.db
+*.db.*
 *.sqlite
 cache/
 logs/

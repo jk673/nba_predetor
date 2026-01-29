@@ -807,9 +807,12 @@ class NbaApiClient:
         """
         logger.info(f"Fetching boxscore for game {game_id}...")
 
+        # nba_api expects game IDs as 10-digit zero-padded strings
+        padded_game_id = str(game_id).zfill(10)
+
         def fetch():
             boxscore = boxscoretraditionalv2.BoxScoreTraditionalV2(
-                game_id=str(game_id),
+                game_id=padded_game_id,
                 headers=self.headers,
                 timeout=self.timeout,
             )
@@ -831,17 +834,17 @@ class NbaApiClient:
                     "player_id": str(player_id),
                     "team_id": int(team_id),
                     "minutes_played": self._parse_minutes(row.get("MIN")),
-                    "points": int(row.get("PTS", 0) or 0),
-                    "rebounds": int(row.get("REB", 0) or 0),
-                    "assists": int(row.get("AST", 0) or 0),
-                    "steals": int(row.get("STL", 0) or 0),
-                    "blocks": int(row.get("BLK", 0) or 0),
-                    "turnovers": int(row.get("TO", 0) or 0),
-                    "fouls": int(row.get("PF", 0) or 0),
-                    "fg_made": int(row.get("FGM", 0) or 0),
-                    "fg_attempted": int(row.get("FGA", 0) or 0),
-                    "three_pt_made": int(row.get("FG3M", 0) or 0),
-                    "three_pt_attempted": int(row.get("FG3A", 0) or 0),
+                    "points": _safe_int(row.get("PTS")),
+                    "rebounds": _safe_int(row.get("REB")),
+                    "assists": _safe_int(row.get("AST")),
+                    "steals": _safe_int(row.get("STL")),
+                    "blocks": _safe_int(row.get("BLK")),
+                    "turnovers": _safe_int(row.get("TO")),
+                    "fouls": _safe_int(row.get("PF")),
+                    "fg_made": _safe_int(row.get("FGM")),
+                    "fg_attempted": _safe_int(row.get("FGA")),
+                    "three_pt_made": _safe_int(row.get("FG3M")),
+                    "three_pt_attempted": _safe_int(row.get("FG3A")),
                 }
             )
 
