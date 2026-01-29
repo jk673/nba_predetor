@@ -3,7 +3,7 @@ Tests for NbaApiClient class.
 """
 
 from datetime import datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pandas as pd
 import pytest
@@ -154,6 +154,8 @@ class TestNbaApiClientStandings:
             league_id="00",
             season="2024-25",
             season_type="Regular Season",
+            headers=ANY,
+            timeout=ANY,
         )
         assert len(results) == 3
 
@@ -222,6 +224,8 @@ class TestNbaApiClientPlayerStats:
             season="2024-25",
             season_type_all_star="Regular Season",
             per_mode_detailed="PerGame",
+            headers=ANY,
+            timeout=ANY,
         )
         assert len(results) == 3
 
@@ -273,6 +277,8 @@ class TestNbaApiClientRoster:
         mock_roster_class.assert_called_once_with(
             team_id=1610612744,  # GSW's nba_api ID
             season="2024-25",
+            headers=ANY,
+            timeout=ANY,
         )
         assert len(results) == 3
 
