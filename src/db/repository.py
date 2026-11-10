@@ -2,7 +2,7 @@
 
 import logging
 import os
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, desc
@@ -19,6 +19,8 @@ from .schema import (
     PlayerSeasonStatsRecord,
     PlayerStatRecord,
     PredictionRecord,
+    ProtoLineRecord,
+    ProtoOddsSnapshotRecord,
     RosterHistoryRecord,
     StandingRecord,
     TeamRecord,
@@ -974,3 +976,94 @@ class DatabaseRepository:
                 raise ValueError(f"Unknown prediction: {prediction_id}")
             record.actual_home_win = actual_home_win
             session.commit()
+
+    # ===== Betman Proto odds =====
+    def find_game_by_teams(
+        self, game_date: date, home_team_id: int, away_team_id: int
+    ) -> GameRecord | None:
+        """Game played on this date (US Eastern, as stored) with exactly this home and away team."""
+        with self.get_session() as session:
+            return (
+                session.query(GameRecord)
+                .filter_by(date=game_date, home_team_id=home_team_id, away_team_id=away_team_id)
+                .order_by(GameRecord.game_id)
+                .first()
+            )
+
+    def upsert_proto_line(self, data: dict) -> ProtoLineRecord:
+        """Insert or update a Proto line, keyed by round (gm_ts) and match number."""
+        with self.get_session() as session:
+            record = (
+                session.query(ProtoLineRecord)
+                .filter_by(gm_ts=data["gm_ts"], match_seq=data["match_seq"])
+                .first()
+            )
+            if record is None:
+                record = ProtoLineRecord(**data)
+                session.add(record)
+            else:
+                for key, value in data.items():
+                    setattr(record, key, value)
+            session.commit()
+            session.refresh(record)
+            return record
+
+    def add_proto_snapshot(
+        self,
+        proto_line_id: int,
+        observed_at: datetime,
+        home_odds: float,
+        away_odds: float,
+        source: str,
+    ) -> bool:
+        """Record the odds of a line at one moment. Returns False if already recorded."""
+        with self.get_session() as session:
+            exists = (
+                session.query(ProtoOddsSnapshotRecord.id)
+                .filter_by(proto_line_id=proto_line_id, observed_at=observed_at, source=source)
+                .first()
+            )
+            if exists:
+                return False
+            session.add(
+                ProtoOddsSnapshotRecord(
+                    proto_line_id=proto_line_id,
+                    observed_at=observed_at,
+                    home_odds=home_odds,
+                    away_odds=away_odds,
+                    source=source,
+                )
+            )
+            session.commit()
+            return True
+
+    def get_proto_lines(self, gm_ts: int | None = None) -> list[ProtoLineRecord]:
+        """Proto lines of one round, or of every round, ordered by round and match number."""
+        with self.get_session() as session:
+            query = session.query(ProtoLineRecord)
+            if gm_ts is not None:
+                query = query.filter_by(gm_ts=gm_ts)
+            return query.order_by(ProtoLineRecord.gm_ts, ProtoLineRecord.match_seq).all()
+
+    def get_proto_snapshots(self, proto_line_id: int) -> list[ProtoOddsSnapshotRecord]:
+        """Odds history of one line, oldest first."""
+        with self.get_session() as session:
+            return (
+                session.query(ProtoOddsSnapshotRecord)
+                .filter_by(proto_line_id=proto_line_id)
+                .order_by(ProtoOddsSnapshotRecord.observed_at, ProtoOddsSnapshotRecord.id)
+                .all()
+            )
+
+    def get_unsettled_proto_rounds(self, now: datetime) -> list[int]:
+        """Rounds that have a line whose game has started but has no result yet."""
+        cutoff = now.astimezone(UTC).replace(tzinfo=None) if now.tzinfo else now
+        with self.get_session() as session:
+            rows = (
+                session.query(ProtoLineRecord.gm_ts)
+                .filter(ProtoLineRecord.result.is_(None), ProtoLineRecord.tipoff_utc < cutoff)
+                .distinct()
+                .order_by(ProtoLineRecord.gm_ts)
+                .all()
+            )
+            return [row[0] for row in rows]

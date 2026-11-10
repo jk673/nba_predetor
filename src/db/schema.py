@@ -368,3 +368,59 @@ class PredictionRecord(Base):
         CheckConstraint("home_win_prob_elo >= 0 AND home_win_prob_elo <= 1"),
         CheckConstraint("home_win_prob_ml >= 0 AND home_win_prob_ml <= 1"),
     )
+
+
+class ProtoLineRecord(Base):
+    """One NBA win/loss line of a Betman Proto round (latest known state).
+
+    Datetimes are naive UTC. ``game_id`` links to ``games.game_id`` and is NULL
+    until the matching game is stored. See docs/data_sources/betman.md.
+    """
+
+    __tablename__ = "proto_lines"
+
+    id = Column(Integer, primary_key=True)
+    gm_ts = Column(Integer, nullable=False)
+    match_seq = Column(Integer, nullable=False)
+    game_id = Column(Integer, ForeignKey("games.game_id"), nullable=True)
+    tipoff_utc = Column(DateTime, nullable=False)
+    sale_end_utc = Column(DateTime, nullable=False)
+    home_team_id = Column(Integer, ForeignKey("teams.id"), nullable=False)
+    away_team_id = Column(Integer, ForeignKey("teams.id"), nullable=False)
+    home_odds = Column(Float, nullable=False)
+    away_odds = Column(Float, nullable=False)
+    single_allowed = Column(Boolean, nullable=False, default=False)
+    result = Column(String(10))
+    home_score = Column(Integer)
+    away_score = Column(Integer)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("gm_ts", "match_seq", name="uq_proto_lines_round_match"),
+        Index("ix_proto_lines_game_id", "game_id"),
+        Index("ix_proto_lines_tipoff", "tipoff_utc"),
+    )
+
+
+class ProtoOddsSnapshotRecord(Base):
+    """Odds of a Proto line at one moment (naive UTC).
+
+    source: "opening" (odds when the round went on sale), "change_notice"
+    (a change Betman announced) or "poll" (odds seen by our own collection).
+    """
+
+    __tablename__ = "proto_odds_snapshots"
+
+    id = Column(Integer, primary_key=True)
+    proto_line_id = Column(Integer, ForeignKey("proto_lines.id"), nullable=False)
+    observed_at = Column(DateTime, nullable=False)
+    home_odds = Column(Float, nullable=False)
+    away_odds = Column(Float, nullable=False)
+    source = Column(String(20), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "proto_line_id", "observed_at", "source", name="uq_proto_snapshots_line_time_source"
+        ),
+    )

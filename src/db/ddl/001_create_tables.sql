@@ -209,3 +209,37 @@ CREATE TABLE IF NOT EXISTS predictions (
     updated_at DATETIME,
     CONSTRAINT uq_predictions_game_model UNIQUE (game_id, model_type)
 );
+
+-- Betman Proto NBA win/loss lines (latest known state). Datetimes are UTC.
+CREATE TABLE IF NOT EXISTS proto_lines (
+    id INTEGER PRIMARY KEY,
+    gm_ts INTEGER NOT NULL,
+    match_seq INTEGER NOT NULL,
+    game_id INTEGER REFERENCES games(game_id),
+    tipoff_utc DATETIME NOT NULL,
+    sale_end_utc DATETIME NOT NULL,
+    home_team_id INTEGER NOT NULL REFERENCES teams(id),
+    away_team_id INTEGER NOT NULL REFERENCES teams(id),
+    home_odds FLOAT NOT NULL,
+    away_odds FLOAT NOT NULL,
+    single_allowed BOOLEAN NOT NULL DEFAULT 0,
+    result VARCHAR(10),
+    home_score INTEGER,
+    away_score INTEGER,
+    created_at DATETIME,
+    updated_at DATETIME,
+    CONSTRAINT uq_proto_lines_round_match UNIQUE (gm_ts, match_seq)
+);
+CREATE INDEX IF NOT EXISTS ix_proto_lines_game_id ON proto_lines(game_id);
+CREATE INDEX IF NOT EXISTS ix_proto_lines_tipoff ON proto_lines(tipoff_utc);
+
+-- Odds of a Proto line over time: opening, announced changes and our own polls.
+CREATE TABLE IF NOT EXISTS proto_odds_snapshots (
+    id INTEGER PRIMARY KEY,
+    proto_line_id INTEGER NOT NULL REFERENCES proto_lines(id),
+    observed_at DATETIME NOT NULL,
+    home_odds FLOAT NOT NULL,
+    away_odds FLOAT NOT NULL,
+    source VARCHAR(20) NOT NULL,
+    CONSTRAINT uq_proto_snapshots_line_time_source UNIQUE (proto_line_id, observed_at, source)
+);

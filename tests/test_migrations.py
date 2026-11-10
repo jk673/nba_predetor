@@ -184,7 +184,7 @@ class TestMigrationHistory:
         conn.close()
 
         assert len(versions) == 1
-        assert versions[0] == "002_predictions"
+        assert versions[0] == "003_proto_odds"
 
     def test_current_shows_revision(self, alembic_config, test_db_path):
         """Test that current revision is tracked."""
@@ -195,7 +195,7 @@ class TestMigrationHistory:
         script_dir = ScriptDirectory.from_config(alembic_config)
         head = script_dir.get_current_head()
 
-        assert head == "002_predictions"
+        assert head == "003_proto_odds"
 
 
 class TestMigrationIdempotency:
@@ -365,4 +365,38 @@ def test_prediction_migration_preserves_existing_data(alembic_config, test_db_pa
         assert conn.execute("SELECT name FROM teams").fetchone()[0] == "Existing Team"
         assert not conn.execute(
             "SELECT name FROM sqlite_master WHERE name='predictions'"
+        ).fetchall()
+
+
+def test_proto_migration_creates_tables_and_downgrades(alembic_config, test_db_path):
+    command.upgrade(alembic_config, "head")
+    with sqlite3.connect(test_db_path) as conn:
+        line_columns = {row[1] for row in conn.execute("PRAGMA table_info(proto_lines)")}
+        snapshot_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(proto_odds_snapshots)")
+        }
+        assert {"gm_ts", "match_seq", "game_id", "home_odds", "away_odds", "result"} <= line_columns
+        assert {
+            "proto_line_id",
+            "observed_at",
+            "home_odds",
+            "away_odds",
+            "source",
+        } <= snapshot_columns
+        conn.execute(
+            "INSERT INTO teams (id, team_id, name) VALUES (1, 'bos', 'Boston Celtics'), "
+            "(2, 'det', 'Detroit Pistons')"
+        )
+        insert_line = (
+            "INSERT INTO proto_lines (gm_ts, match_seq, tipoff_utc, sale_end_utc, home_team_id, "
+            "away_team_id, home_odds, away_odds, single_allowed) "
+            "VALUES (250140, 120, '2025-11-26 22:00:00', '2025-11-26 14:00:00', 1, 2, 1.84, 1.65, 0)"
+        )
+        conn.execute(insert_line)
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(insert_line)
+    command.downgrade(alembic_config, "002_predictions")
+    with sqlite3.connect(test_db_path) as conn:
+        assert not conn.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'proto_%'"
         ).fetchall()
