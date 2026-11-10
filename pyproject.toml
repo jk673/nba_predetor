@@ -62,8 +62,11 @@ ignore = ["E501"]
 quote-style = "double"
 
 [tool.pytest.ini_options]
+pythonpath = ["src"]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
-addopts = "-v --cov=src --cov-report=term-missing"
+markers = [
+    "integration: marks tests as integration tests (require API key, deselect with '-m \"not integration\"')",
+]
