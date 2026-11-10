@@ -1,4 +1,4 @@
-.PHONY: venv lint format test
+.PHONY: venv lint format test evening
 
 venv:
 	python3.12 -m venv .venv
@@ -24,3 +24,8 @@ run-predict:
 
 run-dashboard:
 	.venv/bin/python -m streamlit run dashboard/app.py
+
+# Collect today's Proto odds every 15 minutes until 22:00 KST (PRD section 4).
+# Games and results come from the daily ESPN timer (scripts/install_daily_timer.sh).
+evening:
+	.venv/bin/python -m scripts.collect_proto --loop --every 900 --until 22:00

@@ -2,7 +2,7 @@
 
 import logging
 import os
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, desc
@@ -1055,15 +1055,23 @@ class DatabaseRepository:
                 .all()
             )
 
-    def get_unsettled_proto_rounds(self, now: datetime) -> list[int]:
-        """Rounds that have a line whose game has started but has no result yet."""
+    def get_unsettled_proto_rounds(
+        self, now: datetime, max_age: timedelta | None = None
+    ) -> list[int]:
+        """Rounds that have a line whose game has started but has no result yet.
+
+        Args:
+            now: Current time
+            max_age: Ignore lines whose game started longer ago than this (a game
+                that never gets a result, e.g. a postponement, would otherwise
+                keep its round unsettled for ever)
+        """
         cutoff = now.astimezone(UTC).replace(tzinfo=None) if now.tzinfo else now
         with self.get_session() as session:
-            rows = (
-                session.query(ProtoLineRecord.gm_ts)
-                .filter(ProtoLineRecord.result.is_(None), ProtoLineRecord.tipoff_utc < cutoff)
-                .distinct()
-                .order_by(ProtoLineRecord.gm_ts)
-                .all()
+            query = session.query(ProtoLineRecord.gm_ts).filter(
+                ProtoLineRecord.result.is_(None), ProtoLineRecord.tipoff_utc < cutoff
             )
+            if max_age is not None:
+                query = query.filter(ProtoLineRecord.tipoff_utc >= cutoff - max_age)
+            rows = query.distinct().order_by(ProtoLineRecord.gm_ts).all()
             return [row[0] for row in rows]
