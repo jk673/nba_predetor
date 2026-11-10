@@ -2,7 +2,7 @@
 Player season statistics collection and processing.
 
 Provides functions to collect, process, and store player cumulative season stats
-from nba_api into the database.
+from the StatPal API into the database.
 """
 
 import logging
@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from src.db.repository import DatabaseRepository
-from src.nba_api_client import NbaApiClient
+from src.statpal.client import StatPalClient
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ class CollectionResult:
 def collect_player_season_stats(
     season: int | None = None,
     team_abbr: str | None = None,
-    client: NbaApiClient | None = None,
+    client: StatPalClient | None = None,
     repo: DatabaseRepository | None = None,
 ) -> CollectionResult:
     """
@@ -80,7 +80,7 @@ def collect_player_season_stats(
                 or calculates from current date.
         team_abbr: Optional team abbreviation to filter (e.g., "bos").
                    If None, fetches all 30 teams.
-        client: Optional NbaApiClient instance. Creates new one if not provided.
+        client: Optional StatPalClient instance. Creates new one if not provided.
         repo: Optional DatabaseRepository instance. Creates new one if not provided.
 
     Returns:
@@ -103,18 +103,14 @@ def collect_player_season_stats(
 
     # Initialize client and repo
     if client is None:
-        client = NbaApiClient()
+        client = StatPalClient()
     if repo is None:
         repo = DatabaseRepository()
 
-    scope = team_abbr if team_abbr else "all teams"
-    logger.info(f"Collecting player season stats for {season} ({scope})...")
-
-    try:
-        all_stats = client.get_all_player_stats(season=season)
-        for stats in all_stats:
-            if team_abbr and stats.get("team_abbr", "").lower() != team_abbr.lower():
-                continue
+    # Define callback for memory-efficient per-team processing
+    def process_team_stats(team: str, player_stats_list: list) -> None:
+        """Process and upsert stats for a single team immediately."""
+        for stats in player_stats_list:
             result.players_fetched += 1
             try:
                 _, action = repo.upsert_player_season_stats(stats)
@@ -128,9 +124,22 @@ def collect_player_season_stats(
 
             except Exception as e:
                 player_id = stats.get("player_id", "unknown")
-                logger.error(f"Failed to upsert player {player_id}: {e}")
+                logger.error(f"Failed to upsert player {player_id} ({team}): {e}")
                 result.errors += 1
-                result.error_messages.append(f"{player_id}: {str(e)[:100]}")
+                result.error_messages.append(f"{team}:{player_id}: {str(e)[:100]}")
+
+    # Fetch and process player stats using streaming mode for memory efficiency
+    scope = team_abbr if team_abbr else "all teams"
+    logger.info(f"Collecting player season stats for {season} ({scope})...")
+
+    try:
+        # Use per_team_callback for memory-efficient streaming
+        client.fetch_player_season_stats(
+            season=season,
+            team_abbr=team_abbr,
+            use_cache=False,
+            per_team_callback=process_team_stats,
+        )
     except Exception as e:
         logger.error(f"Failed to fetch player stats: {e}")
         result.errors += 1
@@ -188,7 +197,7 @@ def verify_collection(
         return False
 
     logger.info(
-        f"Verification: Top scorer is {top_scorer.player_name} with {top_scorer.ppg:.1f} PPG"
+        f"Verification: Top scorer is {top_scorer.player_name} " f"with {top_scorer.ppg:.1f} PPG"
     )
 
     return True

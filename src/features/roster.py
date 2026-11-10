@@ -4,8 +4,7 @@ Roster power/strength feature extraction.
 
 import logging
 
-from ..db.repository import DatabaseRepository
-from ..nba_api_client import NbaApiClient
+from ..statpal.client import StatPalClient
 
 logger = logging.getLogger(__name__)
 
@@ -17,20 +16,14 @@ class RosterPowerExtractor:
     Calculates relative roster power between teams based on player stats.
     """
 
-    def __init__(
-        self,
-        api_client: NbaApiClient | None = None,
-        db_repo: DatabaseRepository | None = None,
-    ):
+    def __init__(self, api_client: StatPalClient | None = None):
         """
         Initialize roster power extractor.
 
         Args:
-            api_client: NbaApiClient for roster data
-            db_repo: DatabaseRepository for team ID mapping
+            api_client: StatPal API client for fetching player data
         """
-        self.api_client = api_client or NbaApiClient()
-        self.db_repo = db_repo or DatabaseRepository()
+        self.api_client = api_client or StatPalClient()
 
     def calculate_roster_power(self, team_id: int) -> float:
         """
@@ -43,20 +36,14 @@ class RosterPowerExtractor:
             Roster power score (higher = stronger roster)
         """
         try:
-            team = self.db_repo.get_team_by_id(team_id)
-            if not team:
-                logger.warning(f"Unknown team_id {team_id} for roster power")
-                return 50.0
-
-            team_abbr = team.abbreviation.lower() if team.abbreviation else team.team_id
-            roster = self.api_client.get_team_roster(team_abbr)
+            roster = self.api_client.get_team_roster(team_id)
 
             if not roster:
                 logger.warning(f"Could not fetch roster for team {team_id}")
                 return 50.0  # Default neutral value
 
             # Simple metric: roster size (healthy players)
-            healthy_players = [p for p in roster if not p.get("is_injured")]
+            healthy_players = [p for p in roster if not p.is_injured]
 
             # Could be enhanced with:
             # - Player stats aggregation

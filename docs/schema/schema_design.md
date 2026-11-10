@@ -17,7 +17,7 @@ The ERD diagram is in DBML format at [docs/schema/erd.dbml](docs/schema/erd.dbml
 
 | Table | Purpose | Notes |
 |-------|---------|-------|
-| `teams` | NBA team master data | Stores nba_api `team_id` + internal `id` |
+| `teams` | NBA team master data | Stores StatPal API `team_id` + internal `id` |
 | `players` | Player master data | Links to current team via `team_id` FK |
 | `games` | Game records | Stores scores, date, season, venue |
 | `player_stats` | Per-game player statistics | Unique per (`player_id`, `game_id`) |

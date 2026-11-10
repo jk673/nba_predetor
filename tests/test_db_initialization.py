@@ -392,9 +392,9 @@ class TestVerifySchema:
 
         result = verify_schema(test_db_conn)
 
-        assert result["is_valid"], (
-            f"Schema not valid: missing tables={result['missing_tables']}, missing indexes={result['missing_indexes']}"
-        )
+        assert result[
+            "is_valid"
+        ], f"Schema not valid: missing tables={result['missing_tables']}, missing indexes={result['missing_indexes']}"
         assert len(result["tables"]) >= 6
         assert len(result["indexes"]) >= 6
 
@@ -492,9 +492,9 @@ class TestTableColumnsMatchSchema:
             for col_name, is_pk in expected_columns:
                 assert col_name in column_dict, f"Column {col_name} missing from {table_name}"
                 if is_pk:
-                    assert column_dict[col_name]["pk"], (
-                        f"Column {col_name} should be PK in {table_name}"
-                    )
+                    assert column_dict[col_name][
+                        "pk"
+                    ], f"Column {col_name} should be PK in {table_name}"
 
 
 class TestDataIntegrity:
@@ -575,3 +575,13 @@ class TestDataIntegrity:
                 VALUES (101, 1, 1, 28)
                 """
             )
+
+
+def test_raw_ddl_includes_prediction_storage(tmp_path):
+    from src.db.initialize import initialize_database
+
+    db_path = str(tmp_path / "predictions.db")
+    initialize_database(db_path)
+    with sqlite3.connect(db_path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(predictions)")}
+        assert {"game_id", "model_type", "features", "home_win_prob_elo"} <= columns

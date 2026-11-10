@@ -18,7 +18,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.db.repository import DatabaseRepository
 from src.elo.engine import EloEngine
-from src.nba_api_client import NbaApiClient
 
 st.set_page_config(
     page_title="NBA Win Predictor",
@@ -30,15 +29,14 @@ st.set_page_config(
 @st.cache_resource
 def get_components():
     """Initialize components (cached)."""
-    api_client = NbaApiClient(rate_limit_seconds=0.6)
     db_repo = DatabaseRepository()
     elo_engine = EloEngine(db_repo=db_repo)
-    return api_client, db_repo, elo_engine
+    return db_repo, elo_engine
 
 
 def main():
     st.title("🏀 NBA Win Probability Predictor")
-    st.markdown("*Powered by Elo ratings and ML feature corrections*")
+    st.markdown("*Powered by historical Elo ratings*")
 
     # Sidebar
     st.sidebar.header("Settings")
@@ -50,7 +48,7 @@ def main():
     )
 
     # Load components
-    api_client, db_repo, elo_engine = get_components()
+    db_repo, elo_engine = get_components()
 
     # Main content
     tab1, tab2, tab3 = st.tabs(["📊 Predictions", "📈 Team Ratings", "🎯 Model Performance"])
@@ -69,15 +67,15 @@ def main():
             for pred in predictions:
                 game = db_repo.get_game(cast(int, pred.game_id))
                 if game:
-                    home_team = db_repo.get_team(cast(int, game.home_team_id))
-                    away_team = db_repo.get_team(cast(int, game.away_team_id))
+                    home_team = db_repo.get_team_by_id(cast(int, game.home_team_id))
+                    away_team = db_repo.get_team_by_id(cast(int, game.away_team_id))
 
                     pred_data.append(
                         {
                             "Game": f"{away_team.abbreviation if away_team else game.away_team_id} @ {home_team.abbreviation if home_team else game.home_team_id}",
                             "Home Win %": f"{pred.home_win_prob_ml * 100:.1f}%",
                             "Elo P0": f"{pred.home_win_prob_elo * 100:.1f}%",
-                            "ML Adjust": f"{(pred.home_win_prob_ml - pred.home_win_prob_elo) * 100:+.1f}%",
+                            "Model": pred.model_type,
                             "Home Elo": f"{pred.home_team_elo:.0f}",
                             "Away Elo": f"{pred.away_team_elo:.0f}",
                         }
@@ -90,17 +88,9 @@ def main():
                 f"No predictions available for {prediction_date}. Run the prediction pipeline first."
             )
 
-            # Show sample game fetch
-            if st.button("Fetch Games for This Date"):
-                games = api_client.get_games_for_date(
-                    datetime.combine(prediction_date, datetime.min.time())
-                )
-                if games:
-                    st.success(f"Found {len(games)} games")
-                    for game in games:
-                        st.write(f"Game {game.get('game_id')}: {game.get('away_team_id')} @ {game.get('home_team_id')}")
-                else:
-                    st.warning("No games found for this date")
+            st.caption(
+                "Collect schedules with python -m scripts.backfill_schedule, then run python -m src.predict."
+            )
 
     with tab2:
         st.header("Current Team Elo Ratings")
@@ -114,15 +104,16 @@ def main():
         teams = db_repo.get_all_teams()
 
         if teams:
+            elo_engine.replay_before(current_season, datetime.now().date())
             team_data = []
             for team in teams:
-                elo = elo_engine.get_team_rating(cast(int, team.team_id), current_season)
+                elo = elo_engine.get_team_rating(cast(int, team.id), current_season)
                 team_data.append(
                     {
                         "Team": team.name,
                         "Abbr": team.abbreviation,
                         "Conference": team.conference or "N/A",
-                        "Elo Rating": f"{elo:.0f}",
+                        "Elo Rating": round(elo, 1),
                     }
                 )
 
@@ -160,7 +151,7 @@ def main():
         """
     This dashboard displays NBA game win probabilities using:
     - **Elo P0**: Base probability from team Elo ratings
-    - **ML Correction**: Adjustments from injury, roster, H2H, rest, and rolling stats
+    - **Baseline**: Replayed from completed games before the prediction date
     
     Run `python -m src.predict` to generate predictions for tomorrow's games.
     """

@@ -28,84 +28,58 @@ from scripts.collect_standings import (
 )
 from src.db.repository import DatabaseRepository
 
-# Test-only mapping of team IDs to abbreviations (for mock data generation)
-TEST_TEAM_ID_TO_ABBR = {
-    1: "atl", 2: "bos", 3: "bkn", 4: "cha", 5: "chi",
-    6: "cle", 7: "dal", 8: "den", 9: "det", 10: "gsw",
-    11: "hou", 12: "ind", 13: "lac", 14: "lal", 15: "mem",
-    16: "mia", 17: "mil", 18: "min", 19: "nop", 20: "nyk",
-    21: "okc", 22: "orl", 23: "phi", 24: "phx", 25: "por",
-    26: "sac", 27: "sas", 28: "tor", 29: "uta", 30: "was",
-}
 
-# Test team IDs for mock data
-SAMPLE_API_IDS = list(TEST_TEAM_ID_TO_ABBR.keys())[:30]
-
-
-# Sample API response data for testing (matches nba_api format)
+# Sample API response data for testing
 def create_sample_team(
-    team_abbr: str,
+    team_id: int,
     name: str,
     conference: str,
     division: str,
     wins: int = 15,
     losses: int = 10,
-    home_wins: int = 10,
-    home_losses: int = 3,
-    away_wins: int = 5,
-    away_losses: int = 7,
-    last_10_wins: int = 7,
-    last_10_losses: int = 3,
-    streak_type: str = "W",
-    streak_length: int = 3,
-    games_behind: float = 2.5,
+    home: str = "10-3",
+    away: str = "5-7",
+    last_10: str = "7-3",
+    streak: str = "W3",
+    gb: str = "2.5",
     rank_conference: int = 3,
-    rank_overall: int = 5,
 ) -> dict:
-    """Create a sample team dict for testing in nba_api format."""
+    """Create a sample team dict for testing."""
     return {
-        "team_abbr": team_abbr,
-        "team_name": name,
+        "team_id": team_id,
+        "name": name,
         "conference": conference,
         "division": division,
         "wins": wins,
         "losses": losses,
-        "win_pct": wins / (wins + losses) if (wins + losses) > 0 else 0,
-        "home_wins": home_wins,
-        "home_losses": home_losses,
-        "away_wins": away_wins,
-        "away_losses": away_losses,
-        "last_10_wins": last_10_wins,
-        "last_10_losses": last_10_losses,
-        "streak_type": streak_type,
-        "streak_length": streak_length,
-        "games_behind": games_behind,
+        "w": wins,
+        "l": losses,
+        "home": home,
+        "away": away,
+        "last_10": last_10,
+        "streak": streak,
+        "gb": gb,
         "rank_conference": rank_conference,
-        "rank_overall": rank_overall,
     }
 
 
-def create_30_teams_response() -> list[dict]:
-    """Create a mock API response with 30 teams in nba_api format."""
+def create_30_teams_response() -> dict:
+    """Create a mock API response with 30 teams."""
     teams = []
     east_divisions = ["Atlantic", "Central", "Southeast"]
     west_divisions = ["Northwest", "Pacific", "Southwest"]
-
-    # Get team abbreviations from the mapping
-    abbrs = list(TEST_TEAM_ID_TO_ABBR.values())
 
     # 15 Eastern Conference teams
     for i in range(15):
         teams.append(
             create_sample_team(
-                team_abbr=abbrs[i],
+                team_id=i + 1,
                 name=f"East Team {i + 1}",
                 conference="East",
                 division=east_divisions[i % 3],
                 wins=20 - i,
                 losses=10 + i,
                 rank_conference=i + 1,
-                rank_overall=i + 1,
             )
         )
 
@@ -113,28 +87,17 @@ def create_30_teams_response() -> list[dict]:
     for i in range(15):
         teams.append(
             create_sample_team(
-                team_abbr=abbrs[i + 15],
+                team_id=i + 16,
                 name=f"West Team {i + 1}",
                 conference="West",
                 division=west_divisions[i % 3],
                 wins=22 - i,
                 losses=8 + i,
                 rank_conference=i + 1,
-                rank_overall=i + 16,
             )
         )
 
-    return teams
-
-
-def populate_test_teams(repo: DatabaseRepository) -> None:
-    """Pre-populate teams table with teams matching TEST_TEAM_ID_TO_ABBR mapping."""
-    for api_id, abbr in TEST_TEAM_ID_TO_ABBR.items():
-        repo.upsert_team({
-            "team_id": abbr,  # Use abbreviation as team_id
-            "name": f"Team {abbr.upper()}",
-            "abbreviation": abbr.upper(),
-        })
+    return {"standings": teams}
 
 
 class TestT1ThirtyTeamsStored:
@@ -142,11 +105,9 @@ class TestT1ThirtyTeamsStored:
 
     @pytest.fixture
     def collector_with_db(self):
-        """Create collector with in-memory database and pre-populated teams."""
+        """Create collector with in-memory database."""
         collector = StandingsCollector(dry_run=False)
         collector.repo = DatabaseRepository("sqlite:///:memory:")
-        # Pre-populate teams to enable team_id resolution
-        populate_test_teams(collector.repo)
         return collector
 
     def test_30_teams_fetched(self, collector_with_db):
@@ -230,10 +191,9 @@ class TestT2ConferenceDivisionInfo:
 
     @pytest.fixture
     def collector_with_db(self):
-        """Create collector with in-memory database and pre-populated teams."""
+        """Create collector with in-memory database."""
         collector = StandingsCollector(dry_run=False)
         collector.repo = DatabaseRepository("sqlite:///:memory:")
-        populate_test_teams(collector.repo)
         return collector
 
     def test_conference_stored(self, collector_with_db):
@@ -300,10 +260,9 @@ class TestT3FormIndicators:
 
     @pytest.fixture
     def collector_with_db(self):
-        """Create collector with in-memory database and pre-populated teams."""
+        """Create collector with in-memory database."""
         collector = StandingsCollector(dry_run=False)
         collector.repo = DatabaseRepository("sqlite:///:memory:")
-        populate_test_teams(collector.repo)
         return collector
 
     def test_last_10_stored(self, collector_with_db):
@@ -428,9 +387,9 @@ class TestT4StandingsTableDDL:
                 unique_index = idx
                 break
 
-        assert unique_index is not None, (
-            "Unique constraint on (team_id, season, snapshot_date) not found"
-        )
+        assert (
+            unique_index is not None
+        ), "Unique constraint on (team_id, season, snapshot_date) not found"
 
     def test_foreign_key_constraint(self):
         """Test that team_id has foreign key to teams table."""
@@ -459,11 +418,12 @@ class TestT5SafeParsingAndValidation:
         """Test that non-30 team count logs warning but continues."""
         collector = StandingsCollector(dry_run=True)
 
-        # Response with only 5 teams (list, not dict)
-        abbrs = list(TEST_TEAM_ID_TO_ABBR.values())
-        mock_response = [
-            create_sample_team(abbrs[i], f"Team {i}", "East", "Atlantic") for i in range(5)
-        ]
+        # Response with only 5 teams
+        mock_response = {
+            "standings": [
+                create_sample_team(i, f"Team {i}", "East", "Atlantic") for i in range(1, 6)
+            ]
+        }
 
         with patch.object(collector.client, "get_standings", return_value=mock_response):
             stats = collector.collect()
@@ -475,7 +435,7 @@ class TestT5SafeParsingAndValidation:
         """Test that empty response raises error."""
         collector = StandingsCollector(dry_run=True)
 
-        mock_response = []  # Empty list
+        mock_response = {"standings": []}
 
         with patch.object(collector.client, "get_standings", return_value=mock_response):
             with pytest.raises(ValueError, match="No teams found"):
@@ -485,24 +445,22 @@ class TestT5SafeParsingAndValidation:
         """Test that null fields are handled gracefully."""
         collector = StandingsCollector(dry_run=True)
 
-        mock_response = [
-            {
-                "team_abbr": "bos",
-                "team_name": "Test Team",
-                "conference": "East",
-                "division": "Atlantic",
-                "wins": None,  # Null field
-                "losses": None,
-                "home_wins": None,
-                "home_losses": None,
-                "away_wins": None,
-                "away_losses": None,
-                "last_10_wins": None,
-                "last_10_losses": None,
-                "streak_type": None,
-                "streak_length": None,
-            }
-        ]
+        mock_response = {
+            "standings": [
+                {
+                    "team_id": 1,
+                    "name": "Test Team",
+                    "conference": "East",
+                    "division": "Atlantic",
+                    "wins": None,  # Null field
+                    "losses": None,
+                    "home": None,
+                    "away": None,
+                    "last_10": None,
+                    "streak": None,
+                }
+            ]
+        }
 
         with patch.object(collector.client, "get_standings", return_value=mock_response):
             stats = collector.collect()
@@ -514,16 +472,18 @@ class TestT5SafeParsingAndValidation:
         """Test that invalid conference value causes record to be skipped."""
         collector = StandingsCollector(dry_run=True)
 
-        mock_response = [
-            {
-                "team_abbr": "bos",
-                "team_name": "Test Team",
-                "conference": "North",  # Invalid
-                "division": "Atlantic",
-                "wins": 10,
-                "losses": 5,
-            }
-        ]
+        mock_response = {
+            "standings": [
+                {
+                    "team_id": 1,
+                    "name": "Test Team",
+                    "conference": "North",  # Invalid
+                    "division": "Atlantic",
+                    "wins": 10,
+                    "losses": 5,
+                }
+            ]
+        }
 
         with patch.object(collector.client, "get_standings", return_value=mock_response):
             stats = collector.collect()
@@ -557,10 +517,9 @@ class TestT6UpsertNoDuplicates:
 
     @pytest.fixture
     def collector_with_db(self):
-        """Create collector with in-memory database and pre-populated teams."""
+        """Create collector with in-memory database."""
         collector = StandingsCollector(dry_run=False)
         collector.repo = DatabaseRepository("sqlite:///:memory:")
-        populate_test_teams(collector.repo)
         return collector
 
     def test_same_day_no_duplicates(self, collector_with_db):
@@ -604,9 +563,9 @@ class TestT6UpsertNoDuplicates:
         with patch.object(collector_with_db.client, "get_standings", return_value=initial_response):
             collector_with_db.collect()
 
-        # Modify one team's wins (list format)
+        # Modify one team's wins
         modified_response = create_30_teams_response()
-        modified_response[0]["wins"] = 99
+        modified_response["standings"][0]["wins"] = 99
 
         with patch.object(
             collector_with_db.client, "get_standings", return_value=modified_response
@@ -628,39 +587,30 @@ class TestT6UpsertNoDuplicates:
     def test_upsert_updates_existing_record(self, collector_with_db):
         """Test that upsert updates the actual values in database."""
         initial_response = create_30_teams_response()
-        # Set wins=10 (list format)
-        initial_response[0]["wins"] = 10
-        initial_response[0]["losses"] = 5
-        initial_response[0]["home_wins"] = 5
-        initial_response[0]["home_losses"] = 2
-        initial_response[0]["away_wins"] = 5
-        initial_response[0]["away_losses"] = 3
-
-        # Get the first abbreviation and its corresponding internal team ID
-        first_abbr = list(TEST_TEAM_ID_TO_ABBR.values())[0]
-        first_team = collector_with_db.repo.get_team_by_abbreviation(first_abbr)
-        first_team_id = first_team.id
+        # Set wins=10 and adjust home/away to match (e.g., 5-2 home, 5-3 away = 10 wins)
+        initial_response["standings"][0]["wins"] = 10
+        initial_response["standings"][0]["losses"] = 5
+        initial_response["standings"][0]["home"] = "5-2"
+        initial_response["standings"][0]["away"] = "5-3"
 
         with patch.object(collector_with_db.client, "get_standings", return_value=initial_response):
             collector_with_db.collect()
 
         # Get initial record
         initial_standing = collector_with_db.repo.get_team_standing(
-            team_id=first_team_id,
+            team_id=1,
             season=collector_with_db.season,
             snapshot_date=collector_with_db.snapshot_date,
         )
         assert initial_standing is not None
         assert initial_standing.wins == 10
 
-        # Update with new value
+        # Update with new value - keep home/away consistent
         modified_response = create_30_teams_response()
-        modified_response[0]["wins"] = 25
-        modified_response[0]["losses"] = 10
-        modified_response[0]["home_wins"] = 15
-        modified_response[0]["home_losses"] = 3
-        modified_response[0]["away_wins"] = 10
-        modified_response[0]["away_losses"] = 7
+        modified_response["standings"][0]["wins"] = 25
+        modified_response["standings"][0]["losses"] = 10
+        modified_response["standings"][0]["home"] = "15-3"
+        modified_response["standings"][0]["away"] = "10-7"
 
         with patch.object(
             collector_with_db.client, "get_standings", return_value=modified_response
@@ -670,18 +620,16 @@ class TestT6UpsertNoDuplicates:
 
         # Verify updated
         updated_standing = collector_with_db.repo.get_team_standing(
-            team_id=first_team_id,
+            team_id=1,
             season=collector_with_db.season,
             snapshot_date=collector_with_db.snapshot_date,
         )
         assert updated_standing is not None
         assert updated_standing.wins == 25
 
-# NOTE: TestNestedApiResponseParsing was removed during the StatPal -> nba_api migration
-# The nested API response parsing was StatPal-specific and is no longer needed.
-
 
 class TestStatsLogging:
+    """Test collection statistics logging."""
 
     def test_stats_to_dict(self):
         """Test that stats can be converted to dict."""
@@ -782,272 +730,3 @@ class TestNotificationHandling:
 
         assert result is False
         assert collector._notification_sent is False
-
-
-class TestNbaApiSource:
-    """Tests for nba_api data source integration."""
-
-    @pytest.fixture
-    def nba_api_collector(self):
-        """Create collector configured to use nba_api source."""
-        collector = StandingsCollector(dry_run=False)
-        collector.repo = DatabaseRepository("sqlite:///:memory:")
-        # Pre-populate teams with standard abbreviations
-        self._populate_nba_api_teams(collector.repo)
-        return collector
-
-    def _populate_nba_api_teams(self, repo: DatabaseRepository) -> None:
-        """Pre-populate teams table with standard NBA abbreviations."""
-        teams = [
-            ("atl", "Atlanta Hawks"),
-            ("bos", "Boston Celtics"),
-            ("bkn", "Brooklyn Nets"),
-            ("cha", "Charlotte Hornets"),
-            ("chi", "Chicago Bulls"),
-            ("cle", "Cleveland Cavaliers"),
-            ("dal", "Dallas Mavericks"),
-            ("den", "Denver Nuggets"),
-            ("det", "Detroit Pistons"),
-            ("gsw", "Golden State Warriors"),
-            ("hou", "Houston Rockets"),
-            ("ind", "Indiana Pacers"),
-            ("lac", "Los Angeles Clippers"),
-            ("lal", "Los Angeles Lakers"),
-            ("mem", "Memphis Grizzlies"),
-            ("mia", "Miami Heat"),
-            ("mil", "Milwaukee Bucks"),
-            ("min", "Minnesota Timberwolves"),
-            ("nop", "New Orleans Pelicans"),
-            ("nyk", "New York Knicks"),
-            ("okc", "Oklahoma City Thunder"),
-            ("orl", "Orlando Magic"),
-            ("phi", "Philadelphia 76ers"),
-            ("phx", "Phoenix Suns"),
-            ("por", "Portland Trail Blazers"),
-            ("sac", "Sacramento Kings"),
-            ("sas", "San Antonio Spurs"),
-            ("tor", "Toronto Raptors"),
-            ("uta", "Utah Jazz"),
-            ("was", "Washington Wizards"),
-        ]
-        for abbr, name in teams:
-            repo.upsert_team({
-                "team_id": abbr,
-                "name": name,
-                "abbreviation": abbr.upper(),
-            })
-
-    def _create_nba_api_mock_standings(self, season: int | None = None) -> list[dict]:
-        """Create mock nba_api standings response.
-
-        Args:
-            season: Season year. If None, omit from mock data to use collector's default.
-        """
-        teams_data = [
-            ("atl", "East", "Southeast"),
-            ("bos", "East", "Atlantic"),
-            ("bkn", "East", "Atlantic"),
-            ("cha", "East", "Southeast"),
-            ("chi", "East", "Central"),
-            ("cle", "East", "Central"),
-            ("dal", "West", "Southwest"),
-            ("den", "West", "Northwest"),
-            ("det", "East", "Central"),
-            ("gsw", "West", "Pacific"),
-            ("hou", "West", "Southwest"),
-            ("ind", "East", "Central"),
-            ("lac", "West", "Pacific"),
-            ("lal", "West", "Pacific"),
-            ("mem", "West", "Southwest"),
-            ("mia", "East", "Southeast"),
-            ("mil", "East", "Central"),
-            ("min", "West", "Northwest"),
-            ("nop", "West", "Southwest"),
-            ("nyk", "East", "Atlantic"),
-            ("okc", "West", "Northwest"),
-            ("orl", "East", "Southeast"),
-            ("phi", "East", "Atlantic"),
-            ("phx", "West", "Pacific"),
-            ("por", "West", "Northwest"),
-            ("sac", "West", "Pacific"),
-            ("sas", "West", "Southwest"),
-            ("tor", "East", "Atlantic"),
-            ("uta", "West", "Northwest"),
-            ("was", "East", "Southeast"),
-        ]
-
-        standings = []
-        for i, (abbr, conf, div) in enumerate(teams_data):
-            standing = {
-                "team_abbr": abbr,
-                "conference": conf,
-                "division": div,
-                "wins": 30 - i,
-                "losses": 10 + i,
-                "win_pct": (30 - i) / (40 + i) if (40 + i) > 0 else 0.0,
-                "home_wins": 15 - i // 2,
-                "home_losses": 5 + i // 2,
-                "home_record": f"{15 - i // 2}-{5 + i // 2}",
-                "away_wins": 15 - i // 2,
-                "away_losses": 5 + i // 2,
-                "away_record": f"{15 - i // 2}-{5 + i // 2}",
-                "last_10_wins": 7,
-                "last_10_losses": 3,
-                "streak_type": "W" if i % 2 == 0 else "L",
-                "streak_length": 3,
-                "streak": "W3" if i % 2 == 0 else "L3",
-                "rank_conference": (i % 15) + 1,
-                "rank_overall": i + 1,
-                "games_behind": float(i * 0.5) if i > 0 else 0.0,
-            }
-            if season is not None:
-                standing["season"] = season
-            standings.append(standing)
-
-        return standings
-
-    def test_collector_creates_nba_api_client(self):
-        """Test that collector creates NbaApiClient."""
-        from src.nba_api_client import NbaApiClient
-
-        collector = StandingsCollector(dry_run=True)
-        assert isinstance(collector.client, NbaApiClient)
-
-    def test_nba_api_30_teams_stored(self, nba_api_collector):
-        """Test that 30 teams are stored from nba_api source."""
-        mock_standings = self._create_nba_api_mock_standings()
-
-        with patch.object(nba_api_collector.client, "get_standings", return_value=mock_standings):
-            stats = nba_api_collector.collect()
-
-        assert stats.teams_fetched == 30
-        assert stats.teams_inserted == 30
-        assert stats.validation_errors == 0
-
-    def test_nba_api_conference_division_stored(self, nba_api_collector):
-        """Test that conference and division from nba_api are stored correctly."""
-        mock_standings = self._create_nba_api_mock_standings()
-
-        with patch.object(nba_api_collector.client, "get_standings", return_value=mock_standings):
-            nba_api_collector.collect()
-
-        standings = nba_api_collector.repo.get_standings_by_date(
-            nba_api_collector.snapshot_date, nba_api_collector.season
-        )
-
-        east_count = sum(1 for s in standings if s.conference == "East")
-        west_count = sum(1 for s in standings if s.conference == "West")
-
-        assert east_count == 15
-        assert west_count == 15
-
-        # Check divisions
-        valid_divisions = {"Atlantic", "Central", "Southeast", "Northwest", "Pacific", "Southwest"}
-        for standing in standings:
-            assert standing.division in valid_divisions
-
-    def test_nba_api_form_indicators_stored(self, nba_api_collector):
-        """Test that last_10 and streak from nba_api are stored correctly."""
-        mock_standings = self._create_nba_api_mock_standings()
-
-        with patch.object(nba_api_collector.client, "get_standings", return_value=mock_standings):
-            nba_api_collector.collect()
-
-        standings = nba_api_collector.repo.get_standings_by_date(
-            nba_api_collector.snapshot_date, nba_api_collector.season
-        )
-
-        for standing in standings:
-            assert standing.last_10_wins is not None
-            assert standing.last_10_losses is not None
-            assert standing.streak_type in ("W", "L", None)
-            assert standing.streak_length >= 0
-
-    def test_nba_api_upsert_no_duplicates(self, nba_api_collector):
-        """Test that running twice doesn't create duplicates."""
-        mock_standings = self._create_nba_api_mock_standings()
-
-        with patch.object(nba_api_collector.client, "get_standings", return_value=mock_standings):
-            nba_api_collector.collect()
-
-            # Reset stats and run again
-            nba_api_collector.stats = CollectionStats()
-            stats = nba_api_collector.collect()
-
-        # Second run should skip all (no changes)
-        assert stats.teams_skipped == 30
-        assert stats.teams_inserted == 0
-
-        # Total count should still be 30
-        count = nba_api_collector.repo.count_standings_by_date(
-            nba_api_collector.snapshot_date, nba_api_collector.season
-        )
-        assert count == 30
-
-    def test_process_standings_maps_team_id(self, nba_api_collector):
-        """Test that _process_standings maps team_abbr to internal team_id."""
-        mock_standings = [
-            {
-                "team_abbr": "bos",
-                # No season - will use collector's default
-                "conference": "East",
-                "division": "Atlantic",
-                "wins": 35,
-                "losses": 10,
-                "win_pct": 0.778,
-                "home_wins": 20,
-                "home_losses": 3,
-                "away_wins": 15,
-                "away_losses": 7,
-                "last_10_wins": 8,
-                "last_10_losses": 2,
-                "streak_type": "W",
-                "streak_length": 5,
-                "rank_conference": 1,
-                "rank_overall": 1,
-                "games_behind": 0.0,
-            }
-        ]
-
-        processed = nba_api_collector._process_standings(mock_standings)
-
-        assert len(processed) == 1
-        # team_id should be internal integer ID, not abbreviation
-        assert isinstance(processed[0]["team_id"], int)
-        assert processed[0]["wins"] == 35
-        assert processed[0]["conference"] == "East"
-
-    def test_nba_api_dry_run_mode(self):
-        """Test that dry-run mode works with nba_api source."""
-        collector = StandingsCollector(dry_run=True)
-
-        mock_standings = [
-            {
-                "team_abbr": "bos",
-                # No season - will use collector's default
-                "conference": "East",
-                "division": "Atlantic",
-                "wins": 35,
-                "losses": 10,
-                "win_pct": 0.778,
-                "home_wins": 20,
-                "home_losses": 3,
-                "away_wins": 15,
-                "away_losses": 7,
-                "last_10_wins": 8,
-                "last_10_losses": 2,
-                "streak_type": "W",
-                "streak_length": 5,
-                "rank_conference": 1,
-                "games_behind": 0.0,
-            }
-        ]
-
-        # Mock _resolve_team_id since dry_run mode has no repo
-        with patch.object(collector.client, "get_standings", return_value=mock_standings), \
-             patch.object(collector, "_resolve_team_id", return_value=1):
-            stats = collector.collect()
-
-        assert stats.teams_fetched == 1
-        # In dry-run, nothing is written to DB
-        assert collector.repo is None

@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """
-Daily injury report ingestion using nbainjuries package.
+Daily injury report ingestion from StatPal API.
 
 Ingests injury reports for all 30 NBA teams with:
-- Rate limiting to respect API limits
+- Rate limiting to respect API limits (~10 calls/hour)
 - Diff detection to track status changes
 - Status normalization (Sidelined/GTD)
 - Recovery tracking (auto-resolve when player returns)
-
-Note: nbainjuries requires Java 8+ to be installed on the system.
-Use --mock flag for testing in CI environments without Java.
 
 Acceptance Criteria:
 - [T1] Ingest injury reports for all 30 NBA teams
@@ -21,7 +18,7 @@ Usage:
     python -m scripts.ingest.injuries --season 2025
     python -m scripts.ingest.injuries --season 2025 --dry-run
     python -m scripts.ingest.injuries --season 2025 --interval-seconds 0  # fast mode
-    python -m scripts.ingest.injuries --mock  # use mock data for testing (no Java required)
+    python -m scripts.ingest.injuries --mock  # use mock data for testing
 
 Schedule:
     Designed to run daily via cron or GitHub Actions.
@@ -41,7 +38,7 @@ import requests
 from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
-from src.nba_api_client import InjuryClient
+from src.statpal.client import StatPalClient
 from src.teams import TEAM_FULL_NAMES, get_team_abbreviations, get_team_name
 from src.utils.rate_limiter import RateLimiter
 from src.utils.retry import retry_with_backoff
@@ -191,7 +188,7 @@ def parse_injury_data(raw: dict[str, Any]) -> dict[str, Any] | None:
     """
     # Extract player_id (required)
     player_id = raw.get("player_id") or raw.get("id")
-    if not player_id:  # Handle None, empty string, etc.
+    if player_id is None:
         return None
 
     try:
@@ -297,20 +294,13 @@ class InjuryIngester:
             interval_seconds: Seconds between API calls (default 360 = 6 min)
             use_mock: If True, use mock data instead of API
             notify_webhook: Webhook URL for failure notifications
-            rate_limiter: Optional rate limiter
-
-        Note:
-            Uses nbainjuries package which requires Java 8+ to be installed.
-            Use --mock flag for testing without Java.
         """
         self.season = season
         self.dry_run = dry_run
         self.use_mock = use_mock
         self.interval_seconds = interval_seconds
 
-        # Initialize InjuryClient (uses nbainjuries package, requires Java)
-        self.injury_client = InjuryClient()
-
+        self.client = StatPalClient()
         self.repo = DatabaseRepository() if not dry_run else None
         self.rate_limiter = rate_limiter or RateLimiter(interval_seconds=interval_seconds)
         self.interval_seconds = self.rate_limiter.interval_seconds
@@ -321,56 +311,27 @@ class InjuryIngester:
 
     def _fetch_injuries(self, team_abbr: str) -> list[dict[str, Any]]:
         """
-        Fetch injuries for a team using nbainjuries package.
+        Fetch injuries for a team.
 
         Args:
             team_abbr: Team abbreviation
 
         Returns:
-            List of injury dicts ready for parsing
-
-        Note:
-            nbainjuries doesn't provide player_id, only player_name.
-            The parser handles this by generating ID from name hash.
+            List of raw injury dicts
         """
         if self.use_mock:
             response = generate_mock_injuries(team_abbr)
-            injuries = response.get("injuries") or []
-            if isinstance(injuries, dict):
-                return [injuries]
-            return injuries
+        else:
+            response = retry_with_backoff(
+                self.client.get_injuries_by_abbr,
+                args=(team_abbr,),
+                kwargs={"use_cache": False},
+                logger=logger,
+            )
 
-        # Use nbainjuries package via InjuryClient
-        injuries = retry_with_backoff(
-            self.injury_client.get_team_injuries,
-            args=(team_abbr,),
-            logger=logger,
-        )
-
-        # Transform nbainjuries format to match expected format for parse_injury_data
-        result = []
-        for inj in injuries:
-            # nbainjuries returns: player_name, team_abbr, status, description, injury_date, player_id (None)
-            # We need to handle the missing player_id
-            player_name = inj.get("player_name", "")
-            if not player_name:
-                continue
-
-            # Generate a stable player_id from player_name hash if not provided
-            player_id = inj.get("player_id")
-            if player_id is None:
-                # Create deterministic ID from player name hash
-                player_id = abs(hash(player_name.lower().strip())) % 1_000_000_000
-
-            result.append({
-                "player_id": player_id,
-                "player_name": player_name,
-                "status": inj.get("status", "Sidelined"),
-                "description": inj.get("description"),
-                "date": inj.get("injury_date").strftime("%Y-%m-%d") if inj.get("injury_date") else None,
-            })
-
-        return result
+        # Extract injuries from various response formats
+        injuries = response.get("injuries") or response.get("players") or []
+        return injuries
 
     def _ingest_team(self, team_abbr: str) -> TeamIngestionStats:
         """
@@ -426,7 +387,8 @@ class InjuryIngester:
                         elif action == "updated":
                             stats.injuries_updated += 1
                             logger.info(
-                                f"  UPDATED: {injury_data['player_name']} - {injury_data['status']}"
+                                f"  UPDATED: {injury_data['player_name']} - "
+                                f"{injury_data['status']}"
                             )
 
                     except Exception as e:
@@ -503,7 +465,9 @@ class InjuryIngester:
             # Progress update every 5 teams
             if (i + 1) % 5 == 0:
                 progress_pct = (i + 1) / len(teams) * 100
-                logger.info(f"Progress: {i + 1}/{len(teams)} teams processed ({progress_pct:.0f}%)")
+                logger.info(
+                    f"Progress: {i + 1}/{len(teams)} teams processed " f"({progress_pct:.0f}%)"
+                )
 
         self.stats.log_summary()
         return self.stats
@@ -542,9 +506,7 @@ class InjuryIngester:
 
 def main():
     """Main entry point for injury ingestion CLI."""
-    parser = argparse.ArgumentParser(
-        description="Ingest NBA injury reports using nbainjuries package (requires Java 8+)"
-    )
+    parser = argparse.ArgumentParser(description="Ingest NBA injury reports from StatPal API")
     parser.add_argument(
         "--season",
         type=int,
@@ -559,7 +521,7 @@ def main():
     parser.add_argument(
         "--mock",
         action="store_true",
-        help="Use mock data instead of calling API (for testing, no Java required)",
+        help="Use mock data instead of calling API (for testing)",
     )
     parser.add_argument(
         "--interval-seconds",
@@ -588,7 +550,6 @@ def main():
     logger.info("NBA INJURY REPORT INGESTION")
     logger.info(f"Timestamp: {datetime.now().isoformat()}")
     logger.info(f"Season: {args.season}")
-    logger.info("Source: nbainjuries (requires Java 8+)")
     logger.info("=" * 60)
 
     ingester = InjuryIngester(

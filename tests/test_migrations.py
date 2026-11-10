@@ -7,8 +7,6 @@ Tests verify:
 - Migrations can be rolled back (downgrade)
 - Migration history is tracked
 - Migrations are idempotent
-
-NOTE: These tests require alembic to be installed. They will be skipped if alembic is not available.
 """
 
 import os
@@ -17,12 +15,9 @@ from pathlib import Path
 
 import pytest
 
-# Skip entire module if alembic is not installed
-pytest.importorskip("alembic", reason="alembic not installed")
-
-from alembic import command  # noqa: E402
-from alembic.config import Config  # noqa: E402
-from alembic.script import ScriptDirectory  # noqa: E402
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 
 @pytest.fixture
@@ -179,10 +174,6 @@ class TestMigrationHistory:
         # Upgrade
         command.upgrade(alembic_config, "head")
 
-        # Get expected head from alembic
-        script_dir = ScriptDirectory.from_config(alembic_config)
-        expected_head = script_dir.get_current_head()
-
         # Check alembic_version table
         conn = sqlite3.connect(test_db_path)
         cursor = conn.cursor()
@@ -193,20 +184,18 @@ class TestMigrationHistory:
         conn.close()
 
         assert len(versions) == 1
-        assert versions[0] == expected_head
+        assert versions[0] == "002_predictions"
 
     def test_current_shows_revision(self, alembic_config, test_db_path):
         """Test that current revision is tracked."""
         # Upgrade
         command.upgrade(alembic_config, "head")
 
-        # Get current head
+        # Get current
         script_dir = ScriptDirectory.from_config(alembic_config)
         head = script_dir.get_current_head()
 
-        # Head should be a valid revision (not None)
-        assert head is not None
-        assert len(head) > 0
+        assert head == "002_predictions"
 
 
 class TestMigrationIdempotency:
@@ -359,3 +348,21 @@ class TestDataIntegrityAfterMigration:
             )
 
         conn.close()
+
+
+def test_prediction_migration_preserves_existing_data(alembic_config, test_db_path):
+    command.upgrade(alembic_config, "001_initial_schema")
+    with sqlite3.connect(test_db_path) as conn:
+        conn.execute("INSERT INTO teams (team_id, name) VALUES ('preserve', 'Existing Team')")
+    command.upgrade(alembic_config, "head")
+    from src.db.repository import DatabaseRepository
+
+    repo = DatabaseRepository(f"sqlite:///{test_db_path}")
+    assert repo.get_team("preserve").name == "Existing Team"
+    assert repo.get_predictions_by_game(999) == []
+    command.downgrade(alembic_config, "001_initial_schema")
+    with sqlite3.connect(test_db_path) as conn:
+        assert conn.execute("SELECT name FROM teams").fetchone()[0] == "Existing Team"
+        assert not conn.execute(
+            "SELECT name FROM sqlite_master WHERE name='predictions'"
+        ).fetchall()

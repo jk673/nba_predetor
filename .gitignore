@@ -132,18 +132,18 @@ dmypy.json
 
 # Project specific
 data/
+runs/
 models/
 *.db
-*.db.*
 *.sqlite
 cache/
 logs/
 *.log
-reports/
 
 # Temporary files
-temp_*
+
 
 # LLM Prompts
 prmopt
 prompt*
+tmp*

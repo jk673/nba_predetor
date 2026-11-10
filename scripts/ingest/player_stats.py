@@ -1,25 +1,28 @@
 #!/usr/bin/env python3
 """
-Daily player statistics ingestion from nba_api.
+Daily player statistics ingestion from StatPal API.
 
-Ingests player season stats for all NBA players with:
+Ingests player season stats for all 30 NBA teams with:
 - Game stats: PPG, APG, RPG, MPG
 - Shooting stats: FG%, 3P%
-- Single API call for all players (efficient)
+- Rate limiting to respect API limits
+- Separate parsing for Game and Shooting categories
 
 Acceptance Criteria:
 - [T1] Collect PPG, APG, RPG, MPG, FG%, 3P% for each player
-- [T2] Store season cumulative stats
-- [T3] Use single nba_api call for all players
+- [T2] Parse both "Game" and "Shooting" categories from API response
+- [T3] Store season cumulative stats
+- [T4] Rate limit: ~10 team calls/hour, configurable interval
 
 Usage:
     python -m scripts.ingest.player_stats --season 2025
     python -m scripts.ingest.player_stats --season 2025 --dry-run
+    python -m scripts.ingest.player_stats --season 2025 --interval-seconds 0  # fast mode
     python -m scripts.ingest.player_stats --mock  # use mock data for testing
 
 Schedule:
     Designed to run daily via cron or GitHub Actions.
-    Fast execution using single API call.
+    Total runtime with default interval: ~3 hours (30 teams * 6 min spacing)
 """
 
 import argparse
@@ -27,6 +30,7 @@ import json
 import logging
 import os
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
@@ -35,8 +39,9 @@ import requests
 from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
-from src.nba_api_client import NbaApiClient
-from src.teams import TEAM_FULL_NAMES
+from src.statpal.client import StatPalClient
+from src.teams import TEAM_FULL_NAMES, get_team_abbreviations, get_team_name
+from src.utils.rate_limiter import RateLimiter
 from src.utils.retry import retry_with_backoff
 
 load_dotenv()
@@ -205,8 +210,10 @@ class PlayerStatsIngester:
         self,
         season: int,
         dry_run: bool = False,
+        interval_seconds: float = 360.0,
         use_mock: bool = False,
         notify_webhook: str | None = None,
+        rate_limiter: RateLimiter | None = None,
     ):
         """
         Initialize player stats ingester.
@@ -214,76 +221,82 @@ class PlayerStatsIngester:
         Args:
             season: NBA season year
             dry_run: If True, don't write to database
+            interval_seconds: Seconds between API calls (default 360)
             use_mock: If True, use mock data instead of API
             notify_webhook: Webhook URL for failure notifications
         """
         self.season = season
         self.dry_run = dry_run
         self.use_mock = use_mock
+        self.interval_seconds = interval_seconds
+        self.rate_limiter = rate_limiter
+        if self.rate_limiter is not None:
+            self.interval_seconds = self.rate_limiter.interval_seconds
 
-        self.client = NbaApiClient(rate_limit_seconds=0.6)
+        self.client = StatPalClient()
         self.repo = DatabaseRepository() if not dry_run else None
         self.notify_webhook = notify_webhook or os.getenv("SLACK_WEBHOOK_URL")
 
         self.stats = IngestionStats()
         self._notification_sent = False
 
-    def ingest_all(self) -> IngestionStats:
+    def _fetch_team_stats(self, team_abbr: str) -> dict[str, Any]:
         """
-        Ingest all player stats using nba_api (single API call).
+        Fetch stats for a team.
+
+        Args:
+            team_abbr: Team abbreviation
 
         Returns:
-            IngestionStats with summary of the run
+            Raw API response with statistics
         """
-        logger.info(f"Starting player stats ingestion for season {self.season}")
-        logger.info("Using nba_api source (single API call for all players)")
-
-        if self.dry_run:
-            logger.info("[DRY-RUN MODE] No database changes will be made")
-
-        try:
-            # Single API call returns all players' stats
-            all_player_stats = retry_with_backoff(
-                self.client.get_all_player_stats,
-                kwargs={"season": self.season, "per_mode": "PerGame"},
+        if self.use_mock:
+            return generate_mock_team_stats(team_abbr)
+        else:
+            return retry_with_backoff(
+                self.client.get_team_stats_by_abbr,
+                args=(team_abbr,),
+                kwargs={"use_cache": False},
                 logger=logger,
             )
 
-            logger.info(f"Fetched stats for {len(all_player_stats)} players")
+    def _ingest_team(self, team_abbr: str) -> TeamStatsIngestionStats:
+        """
+        Ingest stats for a single team.
 
-            # Group by team for stats tracking
-            teams_seen = set()
-            for player_stats in all_player_stats:
-                team_abbr = player_stats.get("team_abbr", "")
-                if team_abbr and team_abbr not in teams_seen:
-                    teams_seen.add(team_abbr)
+        Args:
+            team_abbr: Team abbreviation
 
-            # Process each player
-            for player_stats in all_player_stats:
-                team_abbr = player_stats.get("team_abbr", "")
+        Returns:
+            Statistics for this team's ingestion
+        """
+        stats = TeamStatsIngestionStats(team_abbr=team_abbr)
+        team_name = get_team_name(team_abbr)
+
+        logger.info(f"Processing {team_name} ({team_abbr})...")
+
+        try:
+            response = self._fetch_team_stats(team_abbr)
+
+            player_stats_list = self.client.parse_team_stats_response(
+                response, team_abbr, self.season
+            )
+            stats.players_fetched = len(player_stats_list)
+
+            logger.info(f"  Parsed {len(player_stats_list)} players")
+
+            # Upsert each player's stats
+            for player_stats in player_stats_list:
                 player_id = player_stats.get("player_id")
-                player_name = player_stats.get("player_name")
-
-                if not player_name:
-                    logger.warning(f"Skipping player {player_id} - no name")
-                    self.stats.total_errors += 1
+                if not player_stats.get("player_name"):
+                    logger.warning(f"  Skipping player {player_id} - no name")
+                    stats.errors += 1
                     continue
 
                 stats_data = {
-                    "player_id": player_id,
-                    "player_name": player_name,
+                    **player_stats,
                     "team_abbr": team_abbr.lower(),
                     "season": self.season,
-                    "games_played": player_stats.get("games_played", 0),
-                    "ppg": player_stats.get("ppg", 0.0),
-                    "apg": player_stats.get("apg", 0.0),
-                    "rpg": player_stats.get("rpg", 0.0),
-                    "mpg": player_stats.get("mpg", 0.0),
-                    "fg_pct": player_stats.get("fg_pct", 0.0),
-                    "three_p_pct": player_stats.get("three_p_pct", 0.0),
-                    "ft_pct": player_stats.get("ft_pct", 0.0),
-                    "spg": player_stats.get("spg", 0.0),
-                    "bpg": player_stats.get("bpg", 0.0),
                 }
 
                 if not self.dry_run and self.repo:
@@ -295,27 +308,72 @@ class PlayerStatsIngester:
                         )
 
                         if action == "inserted":
-                            self.stats.total_players_inserted += 1
+                            stats.players_inserted += 1
                         elif action == "updated":
-                            self.stats.total_players_updated += 1
+                            stats.players_updated += 1
                         else:
-                            self.stats.total_players_no_change += 1
+                            stats.players_no_change += 1
 
                     except Exception as e:
-                        logger.error(f"Error upserting player {player_id}: {e}")
-                        self.stats.total_errors += 1
+                        logger.error(f"  Error upserting player {player_id}: {e}")
+                        stats.errors += 1
                         self.stats.error_details.append(f"{team_abbr}:{player_id}: {str(e)[:100]}")
                 else:
                     # Dry run - count as would-be-inserted
-                    self.stats.total_players_inserted += 1
-
-            self.stats.total_players_fetched = len(all_player_stats)
-            self.stats.total_teams = len(teams_seen)
+                    stats.players_inserted += 1
 
         except Exception as e:
-            logger.error(f"Error fetching player stats from nba_api: {e}")
-            self.stats.total_errors += 1
-            self.stats.error_details.append(f"nba_api error: {str(e)[:200]}")
+            logger.error(f"  Error fetching stats for {team_abbr}: {e}")
+            stats.errors += 1
+            self.stats.error_details.append(f"{team_abbr}: {str(e)[:100]}")
+
+        logger.info(
+            f"  Completed: {stats.players_fetched} fetched, "
+            f"{stats.players_inserted} inserted, {stats.players_updated} updated, "
+            f"{stats.players_no_change} unchanged"
+        )
+
+        return stats
+
+    def ingest_all(self) -> IngestionStats:
+        """
+        Ingest stats for all 30 NBA teams.
+
+        Respects rate limiting between API calls.
+
+        Returns:
+            IngestionStats with summary of the run
+        """
+        teams = get_team_abbreviations()
+
+        logger.info(f"Starting player stats ingestion for season {self.season}")
+        logger.info(f"Processing {len(teams)} teams")
+        logger.info(f"Rate limit interval: {self.interval_seconds}s between calls")
+
+        if self.dry_run:
+            logger.info("[DRY-RUN MODE] No database changes will be made")
+
+        if self.use_mock:
+            logger.info("[MOCK MODE] Using mock data instead of API")
+
+        for i, team_abbr in enumerate(teams):
+            # Rate limit (wait before call)
+            if self.rate_limiter is not None:
+                wait_time = self.rate_limiter.wait()
+                if wait_time > 0:
+                    logger.info(f"Rate limiter waited {wait_time:.1f}s")
+            elif i > 0 and self.interval_seconds > 0:
+                time.sleep(self.interval_seconds)
+
+            team_stats = self._ingest_team(team_abbr)
+            self.stats.add_team_stats(team_stats)
+
+            # Progress update every 5 teams
+            if (i + 1) % 5 == 0:
+                progress_pct = (i + 1) / len(teams) * 100
+                logger.info(
+                    f"Progress: {i + 1}/{len(teams)} teams processed " f"({progress_pct:.0f}%)"
+                )
 
         self.stats.log_summary()
         return self.stats
@@ -354,9 +412,7 @@ class PlayerStatsIngester:
 
 def main():
     """Main entry point for player stats ingestion CLI."""
-    parser = argparse.ArgumentParser(
-        description="Ingest NBA player statistics from nba_api"
-    )
+    parser = argparse.ArgumentParser(description="Ingest NBA player statistics from StatPal API")
     parser.add_argument(
         "--season",
         type=int,
@@ -372,6 +428,12 @@ def main():
         "--mock",
         action="store_true",
         help="Use mock data instead of calling API (for testing)",
+    )
+    parser.add_argument(
+        "--interval-seconds",
+        type=float,
+        default=360.0,
+        help="Seconds between API calls (default: 360)",
     )
     parser.add_argument(
         "--notify-on-failure",
@@ -394,12 +456,12 @@ def main():
     logger.info("NBA PLAYER STATS INGESTION")
     logger.info(f"Timestamp: {datetime.now().isoformat()}")
     logger.info(f"Season: {args.season}")
-    logger.info("Data source: nba_api")
     logger.info("=" * 60)
 
     ingester = PlayerStatsIngester(
         season=args.season,
         dry_run=args.dry_run,
+        interval_seconds=args.interval_seconds,
         use_mock=args.mock,
     )
 

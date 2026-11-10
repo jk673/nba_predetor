@@ -4,6 +4,7 @@ Elo rating engine for NBA teams.
 
 import logging
 import os
+from datetime import date
 
 from dotenv import load_dotenv
 
@@ -13,7 +14,6 @@ from .calculator import (
     calculate_win_probability,
     margin_of_victory_multiplier,
 )
-from .initializer import EloInitializer
 
 load_dotenv()
 
@@ -63,12 +63,6 @@ class EloEngine:
         """
         Get current Elo rating for a team.
 
-        Priority order:
-        1. In-memory cache
-        2. team_elo table (current/canonical rating)
-        3. elo_ratings table (historical, latest record)
-        4. Default initial rating (1500)
-
         Args:
             team_id: Team ID
             season: Season year
@@ -82,15 +76,9 @@ class EloEngine:
         if cache_key in self._ratings_cache:
             return self._ratings_cache[cache_key]
 
-        # Check team_elo table (current rating) first
-        current_elo = self.db_repo.get_current_team_elo(team_id, season)
-        if current_elo:
-            rating = current_elo.elo_rating
-            self._ratings_cache[cache_key] = rating
-            return rating
-
-        # Fall back to elo_ratings table (history)
+        # Query database
         elo_record = self.db_repo.get_latest_elo(team_id, season)
+
         if elo_record:
             rating = elo_record.rating
         else:
@@ -143,6 +131,7 @@ class EloEngine:
         away_score: int,
         season: int,
         game_id: int | None = None,
+        persist: bool = True,
     ) -> tuple[float, float]:
         """
         Update Elo ratings after a game.
@@ -183,13 +172,10 @@ class EloEngine:
         new_home_elo = calculate_elo_change(home_elo, home_actual, home_expected, k_factor)
         new_away_elo = calculate_elo_change(away_elo, away_actual, away_expected, k_factor)
 
-        # Save to elo_ratings table (history)
-        self.db_repo.save_elo_rating(home_team_id, new_home_elo, season, game_id)
-        self.db_repo.save_elo_rating(away_team_id, new_away_elo, season, game_id)
-
-        # Update team_elo table (current canonical rating)
-        self.db_repo.upsert_current_team_elo(home_team_id, season, new_home_elo)
-        self.db_repo.upsert_current_team_elo(away_team_id, season, new_away_elo)
+        # Save to database
+        if persist:
+            self.db_repo.save_elo_rating(home_team_id, new_home_elo, season, game_id)
+            self.db_repo.save_elo_rating(away_team_id, new_away_elo, season, game_id)
 
         # Update cache
         self._ratings_cache[(home_team_id, season)] = new_home_elo
@@ -205,56 +191,55 @@ class EloEngine:
 
         return new_home_elo, new_away_elo
 
-    def reset_season_ratings(
-        self,
-        season: int,
-        carry_over_pct: float = 0.75,
-        force_reset: bool = False,
-    ) -> dict[int, float]:
+    def reset_season_ratings(self, season: int, carry_over_pct: float = 0.75) -> None:
         """
         Reset ratings for a new season with regression to mean.
-
-        Uses EloInitializer to initialize the team_elo table and also
-        creates entries in the elo_ratings history table.
 
         Args:
             season: New season year
             carry_over_pct: Percentage of previous rating to carry over (0.0-1.0)
-            force_reset: If True, overwrite existing ratings
-
-        Returns:
-            Dict mapping team_id to new rating
         """
-        # Use EloInitializer for team_elo table
-        session = self.db_repo.get_session()
-        try:
-            initializer = EloInitializer(
-                session=session,
-                default_elo=self.initial_rating,
-                carryover_weight=carry_over_pct,
-            )
+        # Get all teams
+        teams = self.db_repo.get_all_teams()
 
-            result = initializer.initialize_season(
-                season=season,
-                use_carryover=True,
-                force_reset=force_reset,
-            )
+        for team in teams:
+            prev_season = season - 1
+            prev_rating = self.get_team_rating(team.team_id, prev_season)
 
-            # Also save to elo_ratings history table for compatibility
-            for team_id, rating in result.ratings.items():
-                self.db_repo.save_elo_rating(team_id, rating, season)
-                self._ratings_cache[(team_id, season)] = rating
+            # Regress to mean
+            new_rating = self.initial_rating + (prev_rating - self.initial_rating) * carry_over_pct
 
-                logger.info(
-                    f"Reset team {team_id} for season {season}: rating = {rating:.1f}"
-                )
+            # Save new season rating
+            self.db_repo.save_elo_rating(team.team_id, new_rating, season)
+            self._ratings_cache[(team.team_id, season)] = new_rating
 
             logger.info(
-                f"Season {season} initialized: {result.teams_initialized} teams "
-                f"({result.teams_with_carryover} carryover, {result.teams_with_default} default)"
+                f"Reset team {team.team_id} for season {season}: "
+                f"{prev_rating:.1f} -> {new_rating:.1f}"
             )
 
-            return result.ratings
+    def replay_before(self, season: int, before_date: date) -> int:
+        """Rebuild season ratings in memory using only earlier completed games.
 
-        finally:
-            session.close()
+        Ratings start at the initial value each season. Replaying avoids duplicate
+        updates on reruns and incorporates corrected scores without stale history.
+        """
+        self._ratings_cache.clear()
+        for team in self.db_repo.get_all_teams():
+            self._ratings_cache[(team.id, season)] = self.initial_rating
+        count = 0
+        for game in self.db_repo.get_season_games(season, before_date):
+            if not game.is_completed or game.home_score is None or game.away_score is None:
+                continue
+            if game.home_score == game.away_score:
+                continue
+            self.update_ratings(
+                game.home_team_id,
+                game.away_team_id,
+                game.home_score,
+                game.away_score,
+                season,
+                persist=False,
+            )
+            count += 1
+        return count

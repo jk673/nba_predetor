@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Team standings and performance collection from nba_api.
+Team standings and performance collection from StatPal API.
 
 This script collects current NBA team standings including:
 - Overall and conference rankings
@@ -37,7 +37,7 @@ import requests
 from dotenv import load_dotenv
 
 from src.db.repository import DatabaseRepository
-from src.nba_api_client import NbaApiClient
+from src.statpal.client import StatPalClient
 from src.utils.rate_limiter import RateLimiter
 from src.utils.retry import retry_with_backoff
 
@@ -220,41 +220,41 @@ def get_current_season() -> int:
         return today.year - 1
 
 
-def generate_mock_standings() -> list[dict[str, Any]]:
+def generate_mock_standings() -> dict[str, Any]:
     """Generate mock standings data for testing without API access."""
     teams_data = [
         # Eastern Conference
-        ("Boston Celtics", "bos", "East", "Atlantic"),
-        ("New York Knicks", "nyk", "East", "Atlantic"),
-        ("Philadelphia 76ers", "phi", "East", "Atlantic"),
-        ("Brooklyn Nets", "bkn", "East", "Atlantic"),
-        ("Toronto Raptors", "tor", "East", "Atlantic"),
-        ("Cleveland Cavaliers", "cle", "East", "Central"),
-        ("Milwaukee Bucks", "mil", "East", "Central"),
-        ("Indiana Pacers", "ind", "East", "Central"),
-        ("Detroit Pistons", "det", "East", "Central"),
-        ("Chicago Bulls", "chi", "East", "Central"),
-        ("Miami Heat", "mia", "East", "Southeast"),
-        ("Orlando Magic", "orl", "East", "Southeast"),
-        ("Atlanta Hawks", "atl", "East", "Southeast"),
-        ("Charlotte Hornets", "cha", "East", "Southeast"),
-        ("Washington Wizards", "was", "East", "Southeast"),
+        ("Boston Celtics", "BOS", "East", "Atlantic"),
+        ("New York Knicks", "NYK", "East", "Atlantic"),
+        ("Philadelphia 76ers", "PHI", "East", "Atlantic"),
+        ("Brooklyn Nets", "BKN", "East", "Atlantic"),
+        ("Toronto Raptors", "TOR", "East", "Atlantic"),
+        ("Cleveland Cavaliers", "CLE", "East", "Central"),
+        ("Milwaukee Bucks", "MIL", "East", "Central"),
+        ("Indiana Pacers", "IND", "East", "Central"),
+        ("Detroit Pistons", "DET", "East", "Central"),
+        ("Chicago Bulls", "CHI", "East", "Central"),
+        ("Miami Heat", "MIA", "East", "Southeast"),
+        ("Orlando Magic", "ORL", "East", "Southeast"),
+        ("Atlanta Hawks", "ATL", "East", "Southeast"),
+        ("Charlotte Hornets", "CHA", "East", "Southeast"),
+        ("Washington Wizards", "WAS", "East", "Southeast"),
         # Western Conference
-        ("Oklahoma City Thunder", "okc", "West", "Northwest"),
-        ("Denver Nuggets", "den", "West", "Northwest"),
-        ("Minnesota Timberwolves", "min", "West", "Northwest"),
-        ("Utah Jazz", "uta", "West", "Northwest"),
-        ("Portland Trail Blazers", "por", "West", "Northwest"),
-        ("Golden State Warriors", "gsw", "West", "Pacific"),
-        ("Los Angeles Lakers", "lal", "West", "Pacific"),
-        ("Los Angeles Clippers", "lac", "West", "Pacific"),
-        ("Phoenix Suns", "phx", "West", "Pacific"),
-        ("Sacramento Kings", "sac", "West", "Pacific"),
-        ("Houston Rockets", "hou", "West", "Southwest"),
-        ("Dallas Mavericks", "dal", "West", "Southwest"),
-        ("Memphis Grizzlies", "mem", "West", "Southwest"),
-        ("New Orleans Pelicans", "nop", "West", "Southwest"),
-        ("San Antonio Spurs", "sas", "West", "Southwest"),
+        ("Oklahoma City Thunder", "OKC", "West", "Northwest"),
+        ("Denver Nuggets", "DEN", "West", "Northwest"),
+        ("Minnesota Timberwolves", "MIN", "West", "Northwest"),
+        ("Utah Jazz", "UTA", "West", "Northwest"),
+        ("Portland Trail Blazers", "POR", "West", "Northwest"),
+        ("Golden State Warriors", "GSW", "West", "Pacific"),
+        ("Los Angeles Lakers", "LAL", "West", "Pacific"),
+        ("Los Angeles Clippers", "LAC", "West", "Pacific"),
+        ("Phoenix Suns", "PHX", "West", "Pacific"),
+        ("Sacramento Kings", "SAC", "West", "Pacific"),
+        ("Houston Rockets", "HOU", "West", "Southwest"),
+        ("Dallas Mavericks", "DAL", "West", "Southwest"),
+        ("Memphis Grizzlies", "MEM", "West", "Southwest"),
+        ("New Orleans Pelicans", "NOP", "West", "Southwest"),
+        ("San Antonio Spurs", "SAS", "West", "Southwest"),
     ]
 
     standings = []
@@ -263,28 +263,23 @@ def generate_mock_standings() -> list[dict[str, Any]]:
         losses = max(1, 10 + i)
         standings.append(
             {
-                "team_abbr": abbr,
+                "team_id": i + 1,
+                "name": name,
+                "abbreviation": abbr,
                 "conference": conf,
                 "division": div,
                 "wins": wins,
                 "losses": losses,
-                "win_pct": round(wins / (wins + losses), 3),
-                "home_wins": wins // 2 + 2,
-                "home_losses": losses // 2,
-                "away_wins": wins // 2 - 2,
-                "away_losses": losses // 2,
-                "last_10_wins": min(7, 10 - i // 3),
-                "last_10_losses": max(3, i // 3),
-                "streak_type": "W" if i % 3 == 0 else "L",
-                "streak_length": 3 if i % 3 == 0 else 2,
-                "games_behind": 0.0 if i == 0 else i * 0.5,
+                "home": f"{wins // 2 + 2}-{losses // 2}",
+                "away": f"{wins // 2 - 2}-{losses // 2}",
+                "last_10": f"{min(7, 10 - i // 3)}-{max(3, i // 3)}",
+                "streak": "W3" if i % 3 == 0 else "L2",
+                "gb": "-" if i == 0 else str(i * 0.5),
                 "rank_conference": (i % 15) + 1,
-                "rank_overall": i + 1,
-                "season": get_current_season(),
             }
         )
 
-    return standings
+    return {"standings": standings}
 
 
 class StandingsCollector:
@@ -304,9 +299,8 @@ class StandingsCollector:
             dry_run: If True, don't write to database
             notify_webhook: Webhook URL for failure notifications
             use_mock: If True, use mock data instead of API (for testing)
-            rate_limiter: Optional rate limiter for API calls
         """
-        self.client = NbaApiClient(rate_limit_seconds=0.6)
+        self.client = StatPalClient()
         self.repo = DatabaseRepository() if not dry_run else None
         self.dry_run = dry_run
         self.use_mock = use_mock
@@ -319,34 +313,6 @@ class StandingsCollector:
         # Snapshot date is always today's date
         self.snapshot_date = date.today()
         self.season = get_current_season()
-
-        # Cache for team abbreviation -> internal id mapping
-        self._team_id_cache: dict[str, int] = {}
-
-    def _resolve_team_id(self, abbreviation: str) -> int | None:
-        """
-        Resolve team abbreviation to internal database team ID.
-
-        Args:
-            abbreviation: Team abbreviation (e.g., 'bos', 'lal')
-
-        Returns:
-            Internal team ID (teams.id) or None if not found
-        """
-        abbr_lower = abbreviation.lower().strip()
-
-        # Check cache first
-        if abbr_lower in self._team_id_cache:
-            return self._team_id_cache[abbr_lower]
-
-        # Look up in database
-        if self.repo:
-            team = self.repo.get_team_by_abbreviation(abbr_lower)
-            if team:
-                self._team_id_cache[abbr_lower] = team.id
-                return team.id
-
-        return None
 
     def _validate_team_data(self, team_data: dict) -> list[str]:
         """
@@ -377,62 +343,155 @@ class StandingsCollector:
 
         return errors
 
-    def _process_standings(self, standings: list[dict]) -> list[dict]:
+    def _parse_team_standing(self, team: dict, rank: int) -> dict | None:
         """
-        Process standings data from nba_api into database format.
+        Parse a team standing from API response into database format.
 
         Args:
-            standings: List of standings dicts from NbaApiClient.get_standings()
+            team: Raw team standing data from API
+            rank: Position in the standings list (1-indexed)
 
         Returns:
-            List of dicts ready for database upsert
+            Parsed standing data dict or None if invalid
         """
-        results = []
+        try:
+            # Extract team identification
+            team_api_id = team.get("team_id") or team.get("id")
+            team_name = team.get("name", "")
 
-        for rank, standing in enumerate(standings, start=1):
-            # Get team abbreviation and resolve to internal team ID
-            team_abbr = standing.get("team_abbr", "")
-            internal_team_id = self._resolve_team_id(team_abbr)
+            if not team_api_id and not team_name:
+                logger.warning(f"Could not determine team identity: {team}")
+                return None
 
-            if internal_team_id is None:
-                logger.warning(f"Could not resolve internal team ID for abbr={team_abbr}")
-                self.stats.validation_errors += 1
-                continue
+            # Parse conference
+            raw_conference = team.get("conference") or team.get("conf")
+            conference = normalize_conference(raw_conference)
+            if not conference:
+                logger.warning(f"Invalid conference for team {team_name}: {raw_conference}")
+                return None
 
-            # Normalize conference
-            conference = standing.get("conference", "")
-            if conference not in ("East", "West"):
-                conference = normalize_conference(conference)
+            # Parse division
+            division = team.get("division") or team.get("div")
 
-            results.append({
-                "team_id": internal_team_id,
-                "season": standing.get("season", self.season),
+            # Parse overall record
+            wins = team.get("wins", team.get("w", 0))
+            losses = team.get("losses", team.get("l", 0))
+            try:
+                wins = int(wins) if wins is not None else 0
+                losses = int(losses) if losses is not None else 0
+            except (ValueError, TypeError):
+                wins, losses = 0, 0
+
+            # Calculate win percentage
+            total_games = wins + losses
+            win_pct = wins / total_games if total_games > 0 else 0.0
+
+            # Parse home/away records
+            home_record = team.get("home", team.get("home_record", ""))
+            away_record = team.get("away", team.get("road", team.get("away_record", "")))
+
+            # Parse home/away records into wins/losses
+            home_wins, home_losses = parse_record(home_record)
+            away_wins, away_losses = parse_record(away_record)
+
+            # Parse conference/division records (string)
+            conference_record = team.get("conference_record", team.get("conf_record", ""))
+            division_record = team.get("division_record", team.get("div_record", ""))
+
+            # Parse streak into type and length
+            streak_str = team.get("streak", team.get("strk", ""))
+            streak_type, streak_length = parse_streak(streak_str)
+
+            # Parse last_10 record
+            last_10_str = team.get("last_10", team.get("l10", ""))
+            last_10_wins, last_10_losses = parse_record(last_10_str)
+
+            # Parse games behind
+            gb = parse_games_behind(team.get("gb", team.get("games_behind")))
+
+            # Get rank_conference from API data
+            rank_conference = team.get("rank_conference", team.get("conf_rank"))
+            if rank_conference is not None:
+                try:
+                    rank_conference = int(rank_conference)
+                except (ValueError, TypeError):
+                    rank_conference = None
+
+            return {
+                "team_id": int(team_api_id) if team_api_id else None,
+                "season": self.season,
                 "date": self.snapshot_date,
                 "snapshot_date": self.snapshot_date,
-                "rank_overall": standing.get("rank_overall", rank),
-                "rank_conference": standing.get("rank_conference"),
+                "rank_overall": rank,
+                "rank_conference": rank_conference,
                 "conference": conference,
-                "division": standing.get("division"),
-                "wins": standing.get("wins", 0),
-                "losses": standing.get("losses", 0),
-                "win_pct": standing.get("win_pct", 0.0),
-                "games_behind": standing.get("games_behind"),
-                "home_record": standing.get("home_record"),
-                "away_record": standing.get("away_record"),
-                "home_wins": standing.get("home_wins", 0),
-                "home_losses": standing.get("home_losses", 0),
-                "away_wins": standing.get("away_wins", 0),
-                "away_losses": standing.get("away_losses", 0),
-                "conference_record": None,  # Not provided by nba_api
-                "division_record": None,  # Not provided by nba_api
-                "streak": standing.get("streak"),
-                "streak_type": standing.get("streak_type"),
-                "streak_length": standing.get("streak_length", 0),
-                "last_10_wins": standing.get("last_10_wins", 0),
-                "last_10_losses": standing.get("last_10_losses", 0),
-            })
+                "division": division,
+                "wins": wins,
+                "losses": losses,
+                "win_pct": round(win_pct, 3),
+                "games_behind": gb,
+                "home_record": home_record or None,
+                "away_record": away_record or None,
+                "home_wins": home_wins,
+                "home_losses": home_losses,
+                "away_wins": away_wins,
+                "away_losses": away_losses,
+                "conference_record": conference_record or None,
+                "division_record": division_record or None,
+                "streak": streak_str or None,
+                "streak_type": streak_type,
+                "streak_length": streak_length,
+                "last_10_wins": last_10_wins,
+                "last_10_losses": last_10_losses,
+            }
 
-        return results
+        except Exception as e:
+            logger.error(f"Error parsing team standing: {e}")
+            self.stats.errors += 1
+            self.stats.error_details.append(f"Parse error: {str(e)[:100]}")
+            return None
+
+    def _extract_teams_from_response(self, response: dict) -> list[dict]:
+        """
+        Extract team standings from various API response formats.
+
+        Returns list of team dicts.
+        """
+        teams = []
+
+        # Try various response structures
+        # Format 1: { "standings": [...] }
+        if "standings" in response:
+            data = response["standings"]
+            if isinstance(data, list):
+                teams.extend(data)
+            elif isinstance(data, dict):
+                # May be keyed by conference
+                for conf_key in ["East", "West", "Eastern", "Western"]:
+                    if conf_key in data:
+                        conf_teams = data[conf_key]
+                        if isinstance(conf_teams, list):
+                            for t in conf_teams:
+                                t["conference"] = conf_key
+                            teams.extend(conf_teams)
+
+        # Format 2: { "teams": [...] }
+        if "teams" in response and isinstance(response["teams"], list):
+            teams.extend(response["teams"])
+
+        # Format 3: Direct list at root
+        if isinstance(response, list):
+            teams.extend(response)
+
+        # Format 4: Nested in data key
+        if "data" in response:
+            data = response["data"]
+            if isinstance(data, list):
+                teams.extend(data)
+            elif isinstance(data, dict) and "standings" in data:
+                teams.extend(data["standings"])
+
+        return teams
 
     def _should_upsert(self, standing_data: dict) -> tuple[bool, str]:
         """
@@ -504,31 +563,44 @@ class StandingsCollector:
             # Fetch standings from API or use mock data
             if self.use_mock:
                 logger.info("Generating mock standings data...")
-                standings = generate_mock_standings()
+                response = generate_mock_standings()
             else:
-                logger.info("Fetching standings from nba_api...")
-                standings = retry_with_backoff(
+                logger.info("Fetching standings from StatPal API...")
+                if self.rate_limiter:
+                    wait_time = self.rate_limiter.wait()
+                    if wait_time > 0:
+                        logger.info(f"Rate limiter waited {wait_time:.1f}s")
+
+                response = retry_with_backoff(
                     self.client.get_standings,
-                    kwargs={"season": self.season},
+                    kwargs={"use_cache": False},
                     logger=logger,
                 )
 
-            self.stats.teams_fetched = len(standings)
-            logger.info(f"Found {len(standings)} teams")
+            # Extract teams from response
+            teams = self._extract_teams_from_response(response)
+            self.stats.teams_fetched = len(teams)
 
-            # Validate team count
-            if len(standings) != EXPECTED_TEAM_COUNT:
+            logger.info(f"Found {len(teams)} teams in response")
+
+            # Validate team count (T5)
+            if len(teams) != EXPECTED_TEAM_COUNT:
                 logger.warning(
-                    f"Team count mismatch: expected {EXPECTED_TEAM_COUNT}, got {len(standings)}"
+                    f"Team count mismatch: expected {EXPECTED_TEAM_COUNT}, got {len(teams)}"
                 )
-                if len(standings) == 0:
+                if len(teams) == 0:
                     raise ValueError("No teams found in API response")
 
-            # Process standings into database format
-            processed_standings = self._process_standings(standings)
+            # Process each team
+            rank = 0
+            for team in teams:
+                rank += 1
+                standing_data = self._parse_team_standing(team, rank)
 
-            # Upsert each standing
-            for standing_data in processed_standings:
+                if not standing_data:
+                    self.stats.validation_errors += 1
+                    continue
+
                 # Validate (T5)
                 validation_errors = self._validate_team_data(standing_data)
                 if validation_errors:
@@ -623,9 +695,7 @@ class StandingsCollector:
 
 def main():
     """Main entry point for standings collection script."""
-    parser = argparse.ArgumentParser(
-        description="Collect NBA team standings from nba_api"
-    )
+    parser = argparse.ArgumentParser(description="Collect NBA team standings from StatPal API")
     parser.add_argument(
         "--dry-run",
         action="store_true",

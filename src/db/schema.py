@@ -7,7 +7,9 @@ Includes core NBA schema per NBA11-13 prompt with legacy compatibility.
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -47,7 +49,6 @@ class TeamRecord(Base):
     home_games = relationship("GameRecord", foreign_keys="GameRecord.home_team_id")
     away_games = relationship("GameRecord", foreign_keys="GameRecord.away_team_id")
     players = relationship("PlayerRecord", back_populates="team")
-    elo_ratings = relationship("TeamEloRecord", back_populates="team")
 
     __table_args__ = (Index("ix_teams_team_id", "team_id"),)
 
@@ -345,28 +346,25 @@ class RosterHistoryRecord(Base):
     )
 
 
-class TeamEloRecord(Base):
-    """Team Elo ratings table.
+class PredictionRecord(Base):
+    """Latest baseline prediction per external game ID and model version."""
 
-    Stores the current Elo rating for each team per season.
-    Unlike elo_ratings table (which stores history), this table
-    maintains exactly one row per (team_id, season) combination.
-    """
-
-    __tablename__ = "team_elo"
+    __tablename__ = "predictions"
 
     id = Column(Integer, primary_key=True)
-    team_id = Column(Integer, ForeignKey("teams.id"), nullable=False)
-    season = Column(Integer, nullable=False)
-    elo_rating = Column(Float, nullable=False, default=1500.0)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    game_id = Column(Integer, ForeignKey("games.game_id"), nullable=False)
+    model_type = Column(String(50), nullable=False)
+    home_win_prob_elo = Column(Float, nullable=False)
+    home_win_prob_ml = Column(Float, nullable=False)
+    home_team_elo = Column(Float, nullable=False)
+    away_team_elo = Column(Float, nullable=False)
+    features = Column(JSON, nullable=False, default=dict)
+    actual_home_win = Column(Boolean)
     created_at = Column(DateTime, default=datetime.utcnow)
-
-    team = relationship("TeamRecord", back_populates="elo_ratings")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     __table_args__ = (
-        UniqueConstraint("team_id", "season", name="uq_team_elo_team_season"),
-        Index("ix_team_elo_team_id", "team_id"),
-        Index("ix_team_elo_season", "season"),
-        Index("ix_team_elo_team_season", "team_id", "season", unique=True),
+        UniqueConstraint("game_id", "model_type", name="uq_predictions_game_model"),
+        CheckConstraint("home_win_prob_elo >= 0 AND home_win_prob_elo <= 1"),
+        CheckConstraint("home_win_prob_ml >= 0 AND home_win_prob_ml <= 1"),
     )

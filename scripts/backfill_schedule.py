@@ -1,28 +1,105 @@
 #!/usr/bin/env python3
 """
-Backfill NBA season schedule and results from nba_api.
+Backfill NBA season schedule and results from StatPal API.
 
 Usage:
     python -m scripts.backfill_schedule [--season SEASON] [--dry-run]
 
-This script fetches the full season schedule from nba_api
+This script fetches the full season schedule from the StatPal API
 and stores all games in the database with proper status normalization.
 """
 
 import argparse
 import logging
 import sys
-from datetime import date, datetime
+from datetime import datetime
 
 from src.db.repository import DatabaseRepository
-from src.nba_api_client import NbaApiClient
-from src.utils.hashing import generate_deterministic_id
+from src.statpal.client import StatPalClient
+from src.utils.hashing import generate_deterministic_id, generate_game_id
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+
+# Team abbreviation to full name mapping for StatPal API
+TEAM_ABBR_MAP: dict[str, str] = {
+    "atl": "Atlanta Hawks",
+    "bos": "Boston Celtics",
+    "bkn": "Brooklyn Nets",
+    "nj": "Brooklyn Nets",  # Alternative abbreviation
+    "cha": "Charlotte Hornets",
+    "chi": "Chicago Bulls",
+    "cle": "Cleveland Cavaliers",
+    "dal": "Dallas Mavericks",
+    "den": "Denver Nuggets",
+    "det": "Detroit Pistons",
+    "gs": "Golden State Warriors",
+    "gsw": "Golden State Warriors",
+    "hou": "Houston Rockets",
+    "ind": "Indiana Pacers",
+    "lac": "LA Clippers",
+    "lal": "Los Angeles Lakers",
+    "mem": "Memphis Grizzlies",
+    "mia": "Miami Heat",
+    "mil": "Milwaukee Bucks",
+    "min": "Minnesota Timberwolves",
+    "no": "New Orleans Pelicans",
+    "nop": "New Orleans Pelicans",
+    "ny": "New York Knicks",
+    "nyk": "New York Knicks",
+    "okc": "Oklahoma City Thunder",
+    "orl": "Orlando Magic",
+    "phi": "Philadelphia 76ers",
+    "phx": "Phoenix Suns",
+    "por": "Portland Trail Blazers",
+    "sa": "San Antonio Spurs",
+    "sas": "San Antonio Spurs",
+    "sac": "Sacramento Kings",
+    "tor": "Toronto Raptors",
+    "utah": "Utah Jazz",
+    "uta": "Utah Jazz",
+    "wsh": "Washington Wizards",
+    "was": "Washington Wizards",
+}
+
+# Reverse mapping: team name -> abbreviation
+TEAM_NAME_TO_ABBR: dict[str, str] = {
+    "Atlanta Hawks": "atl",
+    "Boston Celtics": "bos",
+    "Brooklyn Nets": "bkn",
+    "Charlotte Hornets": "cha",
+    "Chicago Bulls": "chi",
+    "Cleveland Cavaliers": "cle",
+    "Dallas Mavericks": "dal",
+    "Denver Nuggets": "den",
+    "Detroit Pistons": "det",
+    "Golden State Warriors": "gsw",
+    "Houston Rockets": "hou",
+    "Indiana Pacers": "ind",
+    "LA Clippers": "lac",
+    "Los Angeles Clippers": "lac",
+    "Los Angeles Lakers": "lal",
+    "Memphis Grizzlies": "mem",
+    "Miami Heat": "mia",
+    "Milwaukee Bucks": "mil",
+    "Minnesota Timberwolves": "min",
+    "New Orleans Pelicans": "nop",
+    "New York Knicks": "nyk",
+    "Oklahoma City Thunder": "okc",
+    "Orlando Magic": "orl",
+    "Philadelphia 76ers": "phi",
+    "Phoenix Suns": "phx",
+    "Portland Trail Blazers": "por",
+    "San Antonio Spurs": "sas",
+    "Sacramento Kings": "sac",
+    "Toronto Raptors": "tor",
+    "Utah Jazz": "uta",
+    "Washington Wizards": "was",
+}
 
 
 # Status normalization mapping
@@ -99,18 +176,41 @@ def is_game_completed(status: str) -> bool:
     return status in ("Finished", "After Over Time")
 
 
-def get_current_season() -> int:
+def parse_score(score_value: str | None) -> int | None:
     """
-    Get current NBA season year.
+    Parse score from API response.
+
+    Args:
+        score_value: Score as string or None
 
     Returns:
-        Season start year (e.g., 2025 for 2025-26 season)
+        Score as integer or None
     """
-    today = date.today()
-    if today.month >= 10:
-        return today.year
+    if score_value is None or score_value == "" or score_value == "-":
+        return None
+    try:
+        return int(score_value)
+    except (ValueError, TypeError):
+        return None
+
+
+def get_season_from_date(game_date: datetime) -> int:
+    """
+    Determine NBA season from game date.
+
+    NBA season spans two calendar years (e.g., 2025-2026 season).
+    Games from October onwards belong to the season starting that year.
+
+    Args:
+        game_date: Date of the game
+
+    Returns:
+        Season year (start year of the season)
+    """
+    if game_date.month >= 10:
+        return game_date.year
     else:
-        return today.year - 1
+        return game_date.year - 1
 
 
 class SeasonBackfiller:
@@ -123,7 +223,7 @@ class SeasonBackfiller:
         Args:
             dry_run: If True, don't write to database
         """
-        self.client = NbaApiClient(rate_limit_seconds=0.6)
+        self.client = StatPalClient()
         self.repo = DatabaseRepository() if not dry_run else None
         self.dry_run = dry_run
 
@@ -138,107 +238,113 @@ class SeasonBackfiller:
             "scheduled_games": 0,
         }
 
-        # Team abbreviation -> internal team pk cache
+        # Team ID cache: team_name -> internal team pk
         self._team_cache: dict[str, int] = {}
 
-    def _resolve_team_id(self, team_abbr: str) -> int | None:
+    def _ensure_team_exists(self, team_name: str, team_api_id: str | None = None) -> int:
         """
-        Resolve team abbreviation to internal database team ID.
+        Ensure team exists in database and return its ID.
 
         Args:
-            team_abbr: Team abbreviation (e.g., 'bos', 'lal')
+            team_name: Full team name
+            team_api_id: Team ID from API (if available)
 
         Returns:
-            Internal team ID (teams.id) or None if not found
+            Database team_id
         """
-        abbr_lower = team_abbr.lower().strip()
-
         # Check cache first
-        if abbr_lower in self._team_cache:
-            return self._team_cache[abbr_lower]
+        if team_name in self._team_cache:
+            return self._team_cache[team_name]
 
-        # Look up in database
         if self.repo:
-            team = self.repo.get_team_by_abbreviation(abbr_lower)
-            if team:
-                self._team_cache[abbr_lower] = team.id
-                return team.id
+            existing = self.repo.get_or_create_team(name=team_name, api_id=team_api_id)
+            self._team_cache[team_name] = existing.id
+            return existing.id
 
         # Fallback for dry-run mode: use deterministic hash
-        if self.dry_run:
-            fallback_id = generate_deterministic_id(abbr_lower, max_value=1_000_000)
-            self._team_cache[abbr_lower] = fallback_id
-            return fallback_id
+        fallback_id = generate_deterministic_id(team_name, max_value=1_000_000)
+        self._team_cache[team_name] = fallback_id
+        return fallback_id
 
-        return None
-
-    def _process_game(self, game: dict) -> dict | None:
+    def _parse_match(self, match: dict) -> dict | None:
         """
-        Process a game from nba_api response into database format.
+        Parse a match from API response into game record format.
 
         Args:
-            game: Game data dict from NbaApiClient.get_season_games()
+            match: Raw match data from API
 
         Returns:
-            Processed game data dict or None if invalid
+            Parsed game data dict or None if invalid
         """
         try:
-            # nba_api returns game_id, home_team_id, away_team_id as integers (nba_api IDs)
-            # We need to convert to our internal team IDs using abbreviation
-            home_team_abbr = game.get("home_team_abbr", "")
-            away_team_abbr = game.get("away_team_abbr", "")
+            # Extract basic info
+            home = match.get("home", {})
+            away = match.get("away", {})
 
-            if not home_team_abbr or not away_team_abbr:
-                logger.warning(f"Missing team abbreviation in game: {game}")
+            home_name = home.get("name")
+            away_name = away.get("name")
+
+            if not home_name or not away_name:
+                logger.warning(f"Missing team names in match: {match}")
                 return None
 
-            # Resolve to internal team IDs
-            home_team_id = self._resolve_team_id(home_team_abbr)
-            away_team_id = self._resolve_team_id(away_team_abbr)
+            # Parse date and time
+            date_str = match.get("date", "")
+            time_str = match.get("time", "00:00")
 
-            if home_team_id is None:
-                logger.warning(f"Could not resolve home team ID for {home_team_abbr}")
-                return None
-            if away_team_id is None:
-                logger.warning(f"Could not resolve away team ID for {away_team_abbr}")
+            try:
+                # Try various date formats
+                for fmt in ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"]:
+                    try:
+                        game_date = datetime.strptime(f"{date_str} {time_str}", f"{fmt} %H:%M")
+                        break
+                    except ValueError:
+                        continue
+                else:
+                    game_date = datetime.strptime(date_str, "%Y-%m-%d")
+            except ValueError as e:
+                logger.warning(f"Failed to parse date {date_str}: {e}")
                 return None
 
-            # Get game_id - nba_api uses integer game IDs
-            game_id = str(game.get("game_id", ""))
-            if not game_id:
-                logger.warning(f"Missing game_id in game: {game}")
-                return None
+            # Get team IDs
+            home_team_id = self._ensure_team_exists(home_name, home.get("id"))
+            away_team_id = self._ensure_team_exists(away_name, away.get("id"))
+
+            # Parse scores
+            home_score = parse_score(home.get("totalscore"))
+            away_score = parse_score(away.get("totalscore"))
 
             # Parse and normalize status
-            raw_status = game.get("status", "")
+            raw_status = match.get("status", "")
             status = normalize_status(raw_status)
 
-            # Get game date
-            game_date = game.get("game_date")
-            if isinstance(game_date, datetime):
-                game_date = game_date.date()
-            elif isinstance(game_date, str):
-                try:
-                    game_date = datetime.strptime(game_date, "%Y-%m-%d").date()
-                except ValueError:
-                    logger.warning(f"Failed to parse date {game_date}")
-                    return None
+            # Generate deterministic game_id from match_id or create from date+teams
+            match_id = match.get("match_id") or match.get("id")
+            game_id = generate_game_id(
+                date_str=date_str,
+                home_team=home_name,
+                away_team=away_name,
+                match_id=match_id,
+            )
+
+            # Determine season
+            season = get_season_from_date(game_date)
 
             return {
                 "game_id": game_id,
                 "home_team_id": home_team_id,
                 "away_team_id": away_team_id,
-                "game_date": game_date,
-                "season": game.get("season", get_current_season()),
-                "home_team_score": game.get("home_team_score"),
-                "away_team_score": game.get("away_team_score"),
+                "game_date": game_date.date(),
+                "season": season,
+                "home_team_score": home_score,
+                "away_team_score": away_score,
                 "status": status,
-                "is_completed": game.get("is_completed", is_game_completed(status)),
-                "venue": game.get("venue"),
+                "is_completed": is_game_completed(status),
+                "venue": match.get("venue") or match.get("stadium"),
             }
 
         except Exception as e:
-            logger.error(f"Error processing game: {e}")
+            logger.error(f"Error parsing match: {e}")
             self.stats["errors"] += 1
             return None
 
@@ -247,32 +353,46 @@ class SeasonBackfiller:
         Fetch season schedule and store in database.
 
         Args:
-            target_season: Optional specific season (e.g., 2025 for 2025-26 season).
-                          If None, uses current season.
+            target_season: Optional specific season to filter (e.g., 2025 for 2025-26 season)
 
         Returns:
             Tuple of (new_games, updated_games)
         """
-        if target_season is None:
-            target_season = get_current_season()
+        logger.info("Fetching season schedule from StatPal API...")
 
-        logger.info(f"Fetching season schedule from nba_api for {target_season}-{target_season + 1}...")
+        # Fetch schedule
+        response = self.client.get_season_schedule()
 
-        # Fetch games from nba_api
-        games = self.client.get_season_games(season=target_season)
-
-        if not games:
-            logger.warning("No games found in API response")
+        if not response:
+            logger.error("Failed to fetch season schedule")
             return 0, 0
 
-        logger.info(f"Found {len(games)} games in API response")
-        self.stats["total_games"] = len(games)
+        # Extract matches from response
+        # Response structure: scores.tournament.match[]
+        matches = response.get("scores", {}).get("tournament", {}).get("match", [])
 
-        # Process each game
-        for game in games:
-            game_data = self._process_game(game)
+        if not matches:
+            # Try alternative structure
+            matches = response.get("matches", [])
+
+        if not matches:
+            logger.warning("No matches found in API response")
+            logger.debug(f"Response keys: {response.keys()}")
+            return 0, 0
+
+        logger.info(f"Found {len(matches)} matches in API response")
+        self.stats["total_games"] = len(matches)
+
+        # Process each match
+        for match in matches:
+            game_data = self._parse_match(match)
 
             if not game_data:
+                self.stats["skipped_games"] += 1
+                continue
+
+            # Filter by season if specified
+            if target_season and game_data["season"] != target_season:
                 self.stats["skipped_games"] += 1
                 continue
 
@@ -328,13 +448,13 @@ class SeasonBackfiller:
 def main():
     """Main entry point for backfill script."""
     parser = argparse.ArgumentParser(
-        description="Backfill NBA season schedule and results from nba_api"
+        description="Backfill NBA season schedule and results from StatPal API"
     )
     parser.add_argument(
         "--season",
         type=int,
         default=None,
-        help="Target season year (e.g., 2025 for 2025-26 season). Default: current season",
+        help="Target season year (e.g., 2025 for 2025-26 season). Default: all seasons",
     )
     parser.add_argument(
         "--dry-run",
@@ -355,8 +475,8 @@ def main():
 
     logger.info("Starting NBA season schedule backfill...")
 
-    season = args.season or get_current_season()
-    logger.info(f"Target season: {season}-{season + 1}")
+    if args.season:
+        logger.info(f"Target season: {args.season}-{args.season + 1}")
 
     if args.dry_run:
         logger.info("Running in DRY-RUN mode (no database changes)")

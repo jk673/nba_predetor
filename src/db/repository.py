@@ -8,6 +8,8 @@ from dotenv import load_dotenv
 from sqlalchemy import create_engine, desc
 from sqlalchemy.orm import Session, sessionmaker
 
+from src.teams import get_team_name, resolve_team_abbr
+
 from .schema import (
     Base,
     EloRatingRecord,
@@ -16,9 +18,9 @@ from .schema import (
     PlayerRecord,
     PlayerSeasonStatsRecord,
     PlayerStatRecord,
+    PredictionRecord,
     RosterHistoryRecord,
     StandingRecord,
-    TeamEloRecord,
     TeamRecord,
 )
 
@@ -134,6 +136,69 @@ class DatabaseRepository:
                 .first()
             )
 
+    def get_or_create_team(
+        self,
+        abbr: str | None = None,
+        name: str | None = None,
+        api_id: str | int | None = None,
+    ) -> TeamRecord:
+        """Return the single team row for a team, creating it if needed.
+
+        All ingestion paths must create teams through this method so that one
+        NBA team never ends up with more than one row. NBA teams are keyed by
+        their canonical StatPal abbreviation (see ``src.teams.resolve_team_abbr``),
+        whichever of abbreviation, alias or full name the caller has. Teams that
+        are not one of the 30 NBA teams are keyed by ``api_id``, else by name.
+
+        Args:
+            abbr: Team abbreviation or alias (e.g. "ny", "NYK")
+            name: Full team name (e.g. "New York Knicks")
+            api_id: Team ID from the API, used only for non-NBA teams
+
+        Raises:
+            ValueError: If no identifier is given
+        """
+        canonical = resolve_team_abbr(abbr) or resolve_team_abbr(name)
+
+        if canonical:
+            team = self.get_team(canonical)
+            if team:
+                return team
+            # Rows written before canonical keys existed (e.g. abbreviation "NYK")
+            for existing in self.get_all_teams():
+                if canonical in (
+                    resolve_team_abbr(existing.abbreviation),
+                    resolve_team_abbr(existing.name),
+                ):
+                    return existing
+            return self.upsert_team(
+                {
+                    "team_id": canonical,
+                    "name": get_team_name(canonical),
+                    "abbreviation": canonical.upper(),
+                }
+            )
+
+        label = (name or abbr or "").strip()
+        if api_id is not None and str(api_id).strip():
+            team_id = str(api_id)
+        elif label:
+            team_id = "-".join(label.lower().split())
+        else:
+            raise ValueError("get_or_create_team requires abbr, name or api_id")
+
+        team = self.get_team(team_id)
+        if team:
+            return team
+        logger.warning(f"Unknown team (not one of the 30 NBA teams): {label or team_id}")
+        return self.upsert_team(
+            {
+                "team_id": team_id,
+                "name": label or team_id,
+                "abbreviation": abbr.strip().upper() if abbr and abbr.strip() else None,
+            }
+        )
+
     def get_all_teams(self) -> list[TeamRecord]:
         """Get all teams."""
         with self.get_session() as session:
@@ -200,15 +265,7 @@ class DatabaseRepository:
         effective_date = effective_date or datetime.utcnow()
 
         # Get or create team
-        team = self.get_team_by_abbreviation(team_abbr)
-        if not team:
-            team = self.upsert_team(
-                {
-                    "team_id": team_abbr.lower(),
-                    "name": team_abbr.upper(),
-                    "abbreviation": team_abbr.upper(),
-                }
-            )
+        team = self.get_or_create_team(abbr=team_abbr)
 
         player_data = dict(player_data)
         player_data["team_id"] = team.id
@@ -372,7 +429,9 @@ class DatabaseRepository:
         with self.get_session() as session:
             return session.query(GameRecord).filter_by(date=game_date).all()
 
-    def get_team_games(self, team_id: int, season: int | None = None) -> list[GameRecord]:
+    def get_team_games(
+        self, team_id: int, season: int | None = None, before_date: date | datetime | None = None
+    ) -> list[GameRecord]:
         """Get all games for a team, optionally filtered by season."""
         with self.get_session() as session:
             query = session.query(GameRecord).filter(
@@ -382,7 +441,10 @@ class DatabaseRepository:
             if season:
                 query = query.filter_by(season=season)
 
-            return query.order_by(GameRecord.date).all()
+            if before_date is not None:
+                cutoff = before_date.date() if isinstance(before_date, datetime) else before_date
+                query = query.filter(GameRecord.date < cutoff)
+            return query.order_by(GameRecord.date, GameRecord.game_id).all()
 
     # ===== Player Stats =====
     def upsert_player_stats(self, stats_data: dict) -> tuple[PlayerStatRecord, str]:
@@ -431,15 +493,7 @@ class DatabaseRepository:
 
         # Handle team_id resolution from team_abbr
         if team_id is None and injury_data.get("team_abbr"):
-            team = self.get_team_by_abbreviation(injury_data["team_abbr"])
-            if not team:
-                team = self.upsert_team(
-                    {
-                        "team_id": injury_data["team_abbr"].lower(),
-                        "name": injury_data["team_abbr"].upper(),
-                        "abbreviation": injury_data["team_abbr"].upper(),
-                    }
-                )
+            team = self.get_or_create_team(abbr=injury_data["team_abbr"])
             # Store the external team_id, not internal PK
             team_id = team.team_id
 
@@ -685,58 +739,6 @@ class DatabaseRepository:
                 .all()
             )
 
-    # ===== Team Elo (Current Ratings) =====
-    def get_current_team_elo(self, team_id: int, season: int) -> TeamEloRecord | None:
-        """Get current Elo rating for a team in a season from team_elo table."""
-        with self.get_session() as session:
-            return (
-                session.query(TeamEloRecord)
-                .filter_by(team_id=team_id, season=season)
-                .first()
-            )
-
-    def upsert_current_team_elo(
-        self, team_id: int, season: int, elo_rating: float
-    ) -> TeamEloRecord:
-        """Insert or update current Elo rating in team_elo table.
-
-        This is the primary method for updating a team's current Elo rating.
-        Unlike save_elo_rating (which appends to history), this updates the
-        single canonical rating for the team/season combination.
-        """
-        with self.get_session() as session:
-            existing = (
-                session.query(TeamEloRecord)
-                .filter_by(team_id=team_id, season=season)
-                .first()
-            )
-
-            if existing:
-                existing.elo_rating = elo_rating
-                existing.updated_at = datetime.utcnow()
-                session.commit()
-                session.refresh(existing)
-                return existing
-
-            record = TeamEloRecord(
-                team_id=team_id,
-                season=season,
-                elo_rating=elo_rating,
-            )
-            session.add(record)
-            session.commit()
-            session.refresh(record)
-            return record
-
-    def get_all_current_team_elos(self, season: int) -> list[TeamEloRecord]:
-        """Get all team Elo ratings for a season from team_elo table."""
-        with self.get_session() as session:
-            return (
-                session.query(TeamEloRecord)
-                .filter_by(season=season)
-                .all()
-            )
-
     # ===== Player Season Stats =====
     def upsert_player_season_stats(self, stats_data: dict) -> tuple[PlayerSeasonStatsRecord, str]:
         """Insert or update player season stats by (player_id, team_abbr, season)."""
@@ -827,15 +829,148 @@ class DatabaseRepository:
 
             return query.count()
 
-    # ===== Deprecated APIs =====
-    def save_prediction(self, prediction_data: dict):
-        raise NotImplementedError("predictions table was removed in core schema.")
+    # ===== Validation Helper Methods =====
+    def count_games_by_date(self, game_date: date) -> int:
+        """Count games on a specific date."""
+        with self.get_session() as session:
+            return session.query(GameRecord).filter_by(date=game_date).count()
 
-    def get_predictions_by_game(self, game_id: int):
-        raise NotImplementedError("predictions table was removed in core schema.")
+    def find_duplicate_game_ids(
+        self, date_range: tuple[date, date] | None = None
+    ) -> list[tuple[int, int]]:
+        """
+        Find duplicate game_ids in the database.
 
-    def get_predictions_by_date(self, prediction_date: datetime):
-        raise NotImplementedError("predictions table was removed in core schema.")
+        Args:
+            date_range: Optional (start_date, end_date) tuple to limit search
+
+        Returns:
+            List of (game_id, count) tuples for game_ids appearing more than once
+        """
+        from sqlalchemy import func
+
+        with self.get_session() as session:
+            query = (
+                session.query(
+                    GameRecord.game_id,
+                    func.count(GameRecord.game_id).label("count"),
+                )
+                .group_by(GameRecord.game_id)
+                .having(func.count(GameRecord.game_id) > 1)
+            )
+
+            if date_range:
+                start_date, end_date = date_range
+                query = query.filter(GameRecord.date.between(start_date, end_date))
+
+            return [(row.game_id, row.count) for row in query.all()]
+
+    def find_incomplete_games(
+        self, date_range: tuple[date, date] | None = None
+    ) -> list[GameRecord]:
+        """
+        Find finished games with missing scores.
+
+        Args:
+            date_range: Optional (start_date, end_date) tuple to limit search
+
+        Returns:
+            List of GameRecord objects with incomplete score data
+        """
+        from sqlalchemy import or_
+
+        completed_statuses = ("Finished", "After Over Time")
+
+        with self.get_session() as session:
+            query = session.query(GameRecord).filter(
+                GameRecord.status.in_(completed_statuses),
+                or_(
+                    GameRecord.home_score.is_(None),
+                    GameRecord.away_score.is_(None),
+                ),
+            )
+
+            if date_range:
+                start_date, end_date = date_range
+                query = query.filter(GameRecord.date.between(start_date, end_date))
+
+            return query.all()
+
+    def get_games_date_range_summary(self, start_date: date, end_date: date) -> dict[date, int]:
+        """
+        Get count of games for each date in range.
+
+        Args:
+            start_date: Start of date range
+            end_date: End of date range
+
+        Returns:
+            Dict mapping date to game count
+        """
+        from sqlalchemy import func
+
+        with self.get_session() as session:
+            results = (
+                session.query(
+                    GameRecord.date,
+                    func.count(GameRecord.id).label("count"),
+                )
+                .filter(GameRecord.date.between(start_date, end_date))
+                .group_by(GameRecord.date)
+                .all()
+            )
+
+            return {row.date: row.count for row in results}
+
+    # ===== Predictions =====
+    def get_season_games(self, season: int, before_date: date) -> list[GameRecord]:
+        with self.get_session() as session:
+            return (
+                session.query(GameRecord)
+                .filter(GameRecord.season == season, GameRecord.date < before_date)
+                .order_by(GameRecord.date, GameRecord.game_id)
+                .all()
+            )
+
+    def save_prediction(self, prediction_data: dict) -> PredictionRecord:
+        data = dict(prediction_data)
+        with self.get_session() as session:
+            if not session.query(GameRecord).filter_by(game_id=data["game_id"]).first():
+                raise ValueError("Cannot save prediction for an unknown game")
+            record = (
+                session.query(PredictionRecord)
+                .filter_by(game_id=data["game_id"], model_type=data["model_type"])
+                .first()
+            )
+            if record is None:
+                record = PredictionRecord(**data)
+                session.add(record)
+            else:
+                for key, value in data.items():
+                    setattr(record, key, value)
+            session.commit()
+            session.refresh(record)
+            return record
+
+    def get_predictions_by_game(self, game_id: int) -> list[PredictionRecord]:
+        with self.get_session() as session:
+            return session.query(PredictionRecord).filter_by(game_id=game_id).all()
+
+    def get_predictions_by_date(self, prediction_date: date | datetime) -> list[PredictionRecord]:
+        day = prediction_date.date() if isinstance(prediction_date, datetime) else prediction_date
+        with self.get_session() as session:
+            return (
+                session.query(PredictionRecord)
+                .join(GameRecord, GameRecord.game_id == PredictionRecord.game_id)
+                .filter(GameRecord.date == day)
+                .order_by(PredictionRecord.game_id)
+                .all()
+            )
 
     def update_prediction_outcome(self, prediction_id: int, actual_home_win: bool) -> None:
-        raise NotImplementedError("predictions table was removed in core schema.")
+        with self.get_session() as session:
+            record = session.get(PredictionRecord, prediction_id)
+            if record is None:
+                raise ValueError(f"Unknown prediction: {prediction_id}")
+            record.actual_home_win = actual_home_win
+            session.commit()

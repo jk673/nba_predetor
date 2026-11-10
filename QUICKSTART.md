@@ -1,104 +1,83 @@
-# NBA Predictor - Quick Start Guide
-
-## Installation
+# NBA Predictor — Quick Start
 
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -e .[dev]
-```
-
-Note: Injury ingestion requires Java 8+ for the nbainjuries package. Use `--mock` flag for testing without Java.
-
-## Configure environment
-
-Create a `.env` file with at least:
-
-```bash
-DATABASE_URL=sqlite:///./nba_predictor.db
-```
-
-Optional:
-
-```bash
-SEASON=2024
-MODEL_TYPE=lightgbm
-USE_RESIDUAL_CORRECTION=true
-```
-
-## Basic usage
-
-### 1) Collect data
-
-```bash
-python -m scripts.backfill_schedule --season 2024
+pip install -e ".[dev]"
+cp .env.example .env
+# .env에 API 키 설정
+python -m scripts.db.migrate upgrade
+python -m scripts.backfill_schedule
 python -m scripts.collect_daily --days 7
-python -m scripts.collect_standings
-python -m scripts.ingest.players
-python -m scripts.ingest.player_stats
-python -m scripts.ingest.injuries  # requires Java 8+, use --mock for testing
-```
-
-### 1b) Initialize or backfill Elo
-
-```bash
-python -m scripts.init_elo --season 2024
-python -m scripts.backfill_elo --season 2024
-```
-
-### 2) Predict tomorrow's games
-
-```bash
 python -m src.predict
-```
-
-### 3) Launch dashboard
-
-```bash
 streamlit run dashboard/app.py
 ```
 
-### 4) Validate data
+특정 날짜 예측: `python -m src.predict --date YYYY-MM-DD`.
+예측은 저장된 일정과 해당 날짜 이전 경기 결과를 사용하며 API를 호출하지 않습니다.
+현재 모델은 Elo baseline이며 ML 보정은 구현되지 않았습니다.
+
+개발은 Jira 없이 Git/GitHub에서 진행합니다. 테스트: `pytest -q -m "not integration"`.
+
+## Data Validation
+
+### Validate Data Quality
 
 ```bash
-python -m scripts.validate_daily --date 2025-01-15 --expected-games 10
+# Validate last 7 days (default)
+python -m scripts.validate_data
+
+# Validate specific date
+python -m scripts.validate_data --date 2025-11-15
+
+# Validate specific number of days
+python -m scripts.validate_data --days 14
+
+# Validate date range
+python -m scripts.validate_data --start-date 2025-11-01 --end-date 2025-11-15
+
+# Output results as JSON
+python -m scripts.validate_data --output-json
+
+# Send notification if issues found
+python -m scripts.validate_data --send-notification
 ```
 
-## Project structure overview
-
-```
-src/
-  nba_api_client/  nba_api + nbainjuries adapters (with caching)
-  db/           Database (SQLAlchemy ORM + repository)
-  elo/          Elo rating system (P0 calculation)
-  features/     Feature extractors
-  predict/      Prediction runner (entry point)
-  eval/         Evaluation metrics
-  utils/        Retry, rate limiting, hashing
-  validation/   Data quality checks and alerting
-
-scripts/        Collection, ingestion, validation, and migration CLIs
-dashboard/      Streamlit UI
-configs/        YAML configuration
-tests/          Test suite
-```
-
-## Workflow
-
-1. Data collection from nba_api (injuries via nbainjuries).
-2. Elo P0 computed from team ratings.
-3. Features extracted (injury, roster, H2H, rest, rolling).
-4. ML correction applied if a model artifact exists.
-5. Predictions stored and served via dashboard.
-
-## Development
+### Fix Duplicate Records
 
 ```bash
-ruff format .
-ruff check .
-pytest -q
+# Check for duplicates (dry-run, shows what would be removed)
+python -m scripts.validate_data --fix-duplicates
+
+# Actually remove duplicates
+python -m scripts.validate_data --fix-duplicates --no-dry-run
 ```
 
-## Need help?
+### Validation Checks
 
-See full documentation in `README.md`.
+| Check | Severity | Description |
+|-------|----------|-------------|
+| Duplicate Games | CRITICAL | Finds duplicate game_id entries |
+| Data Completeness | WARNING | Detects >20% deviation from expected game counts |
+| Score Completeness | WARNING | Finds finished games with missing scores |
+| FK Integrity | CRITICAL | Validates team_id foreign key references |
+| Date Coverage | INFO | Reports date range coverage statistics |
+
+### Programmatic Usage
+
+```python
+from src.db.validation import DataValidator
+from src.db.repository import DatabaseRepository
+from datetime import date
+
+repo = DatabaseRepository()
+validator = DataValidator(repo=repo)
+
+report = validator.validate_all(
+    start_date=date(2025, 11, 1),
+    end_date=date(2025, 11, 15)
+)
+
+if report.has_critical_issues():
+    print("Critical issues found!")
+```
