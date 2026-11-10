@@ -1055,6 +1055,27 @@ class DatabaseRepository:
                 .all()
             )
 
+    def get_proto_snapshots_by_line(self) -> dict[int, list[ProtoOddsSnapshotRecord]]:
+        """Odds history of every line, keyed by line id, oldest first."""
+        history: dict[int, list[ProtoOddsSnapshotRecord]] = {}
+        with self.get_session() as session:
+            query = session.query(ProtoOddsSnapshotRecord).order_by(
+                ProtoOddsSnapshotRecord.observed_at, ProtoOddsSnapshotRecord.id
+            )
+            for snapshot in query:
+                history.setdefault(snapshot.proto_line_id, []).append(snapshot)
+        return history
+
+    def get_proto_line_seasons(self) -> list[int]:
+        """Seasons that have at least one Proto line linked to a game."""
+        with self.get_session() as session:
+            rows = (
+                session.query(GameRecord.season)
+                .join(ProtoLineRecord, ProtoLineRecord.game_id == GameRecord.game_id)
+                .distinct()
+            )
+            return sorted(row[0] for row in rows)
+
     def get_unsettled_proto_rounds(
         self, now: datetime, max_age: timedelta | None = None
     ) -> list[int]:

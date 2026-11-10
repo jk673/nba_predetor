@@ -44,6 +44,7 @@ streamlit run dashboard/app.py
 python -m scripts.backfill_proto --year-from 2014   # 과거 회차: 여러 시간 걸리며, 중단 후 다시 실행하면 이어서 받습니다.
 make evening                                        # 오늘 회차 배당을 22:00(KST)까지 15분마다 저장
 python -m scripts.proto_coverage                    # 시즌별로 배당이 모인 정도와 결과 일치 여부
+python -m scripts.eval_profit                       # 과거 배당으로 걸었다면 얼마를 벌거나 잃었을지 (판정용 시즌 제외)
 ```
 
 예측은 DB의 일정과 결과를 사용합니다. 일정이 없으면 수집 안내와 함께 종료 코드 1을 반환합니다. 완료된 경기는 일반 예측 실행에서 제외합니다.
