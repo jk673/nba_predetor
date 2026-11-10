@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 
@@ -99,7 +100,7 @@ def test_dashboard_renders_saved_predictions(schedule, monkeypatch):
     repo, _, _, url = schedule
     monkeypatch.setenv("DATABASE_URL", url)
     TomorrowPredictor(repo).run(date(2026, 1, 19))
-    app = AppTest.from_file("dashboard/app.py").run()
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py")).run()
     app.date_input[0].set_value(date(2026, 1, 19)).run()
     assert not app.exception
     assert len(app.dataframe) >= 1
