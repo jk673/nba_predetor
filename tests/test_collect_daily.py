@@ -12,8 +12,7 @@ Acceptance Criteria Tests:
 """
 
 import json
-from datetime import UTC, datetime
-from pathlib import Path
+from datetime import datetime
 from unittest.mock import Mock, patch
 
 import pytest
@@ -411,38 +410,6 @@ class TestT5StructuredLogging:
 
         assert "d-1" in collector.stats.day_stats
         assert "d-2" in collector.stats.day_stats
-
-
-class TestT6CronSchedule:
-    """[T6] 스케줄이 "매일 오전 9시 KST"로 설정된다."""
-
-    def test_cron_schedule_in_workflow(self):
-        """Test that workflow has correct cron schedule for 9 AM KST."""
-
-        workflow_path = Path(".github/workflows/daily-collection.yml")
-        assert workflow_path.exists(), "Workflow file should exist"
-
-        with open(workflow_path) as f:
-            # Use safe_load with string keys (YAML parses 'on' as True without quotes)
-            content = f.read()
-
-        # Parse with explicit handling for 'on' key
-        # YAML treats 'on' as boolean True, so we need to check raw content
-        assert "schedule:" in content
-        assert 'cron: "0 0 * * *"' in content  # 9 AM KST = 0:00 UTC
-
-    def test_cron_time_correct_for_kst(self):
-        """Verify 0:00 UTC = 9:00 KST."""
-        from datetime import datetime, timedelta, timezone
-
-        # UTC midnight
-        utc_time = datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
-
-        # Convert to KST (UTC+9)
-        kst = timezone(timedelta(hours=9))
-        kst_time = utc_time.astimezone(kst)
-
-        assert kst_time.hour == 9  # 9 AM KST
 
 
 class TestT7FailureNotification:

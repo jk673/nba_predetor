@@ -4,10 +4,13 @@ Backfill NBA games (schedule and results) from ESPN into the games table.
 
 Usage:
     python -m scripts.backfill_espn [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD]
+                                    [--days N] [--days-ahead M]
                                     [--dry-run] [--no-cache] [--interval SECONDS]
 
-Defaults cover the 2025-26 season through today (US Eastern). Re-running is
-safe: games are upserted by ESPN event id. See docs/data_sources/espn.md.
+Defaults cover the 2025-26 season through today (US Eastern). For a routine
+update use a window around today, e.g. ``--days 7 --days-ahead 7`` refreshes the
+last week's results and stores the coming week's schedule. Re-running is safe:
+games are upserted by ESPN event id. See docs/data_sources/espn.md.
 """
 
 from __future__ import annotations
@@ -143,19 +146,47 @@ class ESPNBackfiller:
         return self.stats
 
 
+def resolve_date_range(
+    today: date,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    days: int | None = None,
+    days_ahead: int = 0,
+) -> tuple[date, date]:
+    """
+    Work out the inclusive date range to load.
+
+    Explicit start/end dates win. Otherwise the range runs from ``days`` days
+    before today (or the default season start) to ``days_ahead`` days after today.
+    """
+    if days is not None and days < 0:
+        raise ValueError("--days must be >= 0")
+    if days_ahead < 0:
+        raise ValueError("--days-ahead must be >= 0")
+    if start_date is None:
+        start_date = today - timedelta(days=days) if days is not None else DEFAULT_START_DATE
+    if end_date is None:
+        end_date = today + timedelta(days=days_ahead)
+    return start_date, end_date
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Backfill NBA games from ESPN")
     parser.add_argument(
         "--start-date",
         type=date.fromisoformat,
-        default=DEFAULT_START_DATE,
-        help=f"First game date, YYYY-MM-DD (default: {DEFAULT_START_DATE})",
+        default=None,
+        help=f"First game date, YYYY-MM-DD (default: {DEFAULT_START_DATE}, or see --days)",
     )
     parser.add_argument(
         "--end-date",
         type=date.fromisoformat,
         default=None,
-        help="Last game date, YYYY-MM-DD (default: today, US Eastern)",
+        help="Last game date, YYYY-MM-DD (default: today, US Eastern, plus --days-ahead)",
+    )
+    parser.add_argument("--days", type=int, default=None, help="Start this many days before today")
+    parser.add_argument(
+        "--days-ahead", type=int, default=0, help="End this many days after today (default: 0)"
     )
     parser.add_argument("--dry-run", action="store_true", help="Parse only; no database writes")
     parser.add_argument("--no-cache", action="store_true", help="Do not read or write raw cache")
@@ -166,15 +197,20 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
-    end_date = args.end_date or eastern_today()
+    try:
+        start_date, end_date = resolve_date_range(
+            eastern_today(), args.start_date, args.end_date, args.days, args.days_ahead
+        )
+    except ValueError as e:
+        parser.error(str(e))
     client_kwargs = {"interval_seconds": args.interval}
     if args.no_cache:
         client_kwargs["cache_dir"] = None
     client = ESPNClient(**client_kwargs)
     repo = None if args.dry_run else DatabaseRepository()
 
-    logger.info(f"ESPN backfill {args.start_date} -> {end_date} (dry_run={args.dry_run})")
-    stats = ESPNBackfiller(client=client, repo=repo).run(args.start_date, end_date)
+    logger.info(f"ESPN backfill {start_date} -> {end_date} (dry_run={args.dry_run})")
+    stats = ESPNBackfiller(client=client, repo=repo).run(start_date, end_date)
     print(stats.summary())
     return 0 if stats.ok else 1
 
