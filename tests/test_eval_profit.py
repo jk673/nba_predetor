@@ -107,13 +107,60 @@ def test_asking_for_a_holdout_season_without_final_is_rejected(repo, tmp_path):
         run(repo, tmp_path, "--seasons", "2024")
 
 
-def test_threshold_and_closing_odds_options(repo, tmp_path):
+def test_threshold_option(repo, tmp_path):
     add_game_with_line(repo, 1, date(2023, 11, 15), 2023)
 
-    _, strict = run(repo, tmp_path, "--threshold", "5.0", "--odds", "closing")
+    _, strict = run(repo, tmp_path, "--threshold", "5.0")
 
     assert strict["summary"]["single"]["overall"]["slips"] == 0
-    assert strict["odds_mode"] == "closing"
+
+
+def test_closing_odds_option_prices_slips_at_the_last_odds(repo, tmp_path):
+    add_game_with_line(repo, 1, date(2023, 11, 15), 2023)  # opened at 3.0
+    (line,) = repo.get_proto_lines()
+    after_purchase = datetime(2023, 11, 15, 12, 0)  # Wed 21:00 KST
+    repo.add_proto_snapshot(line.id, after_purchase, 2.5, 1.4, "change_notice")
+    repo.upsert_proto_line({"gm_ts": 1, "match_seq": 1, "home_odds": 2.5, "away_odds": 1.4})
+
+    _, evening = run(repo, tmp_path)
+    _, closing = run(repo, tmp_path, "--odds", "closing")
+
+    assert evening["summary"]["single"]["overall"]["returned"] == 30_000.0
+    assert closing["summary"]["single"]["overall"]["returned"] == 25_000.0
+    assert closing["odds_mode"] == "closing"
+
+
+def test_final_reports_the_holdout_seasons_on_their_own(repo, tmp_path, capsys):
+    add_game_with_line(repo, 1, date(2023, 11, 15), 2023)
+    add_game_with_line(repo, 2, date(2024, 11, 13), 2024)
+    add_game_with_line(repo, 3, date(2025, 11, 12), 2025)
+    add_game_with_line(repo, 4, date(2026, 11, 4), 2026)
+
+    _, tuning = run(repo, tmp_path)
+    _, final = run(repo, tmp_path, "--final")
+
+    assert "holdout" not in tuning
+    holdout = final["holdout"]["single"]
+    assert holdout["overall"]["slips"] == 2
+    assert sorted(holdout["by_season"]) == ["2024", "2025"]
+    assert holdout["overall"]["roi_low"] is not None
+    assert "HOLD-OUT JUDGEMENT" in capsys.readouterr().out
+
+
+def test_mixing_a_holdout_season_into_seasons_without_final_is_rejected(repo, tmp_path):
+    add_game_with_line(repo, 1, date(2023, 11, 15), 2023)
+
+    with pytest.raises(SystemExit):
+        run(repo, tmp_path, "--seasons", "2023", "2024")
+
+
+def test_final_with_only_tuning_seasons_is_not_marked_as_holdout(repo, tmp_path):
+    add_game_with_line(repo, 1, date(2023, 11, 15), 2023)
+    add_game_with_line(repo, 2, date(2024, 11, 13), 2024)
+
+    _, report = run(repo, tmp_path, "--final", "--seasons", "2023")
+
+    assert report["holdout_included"] is False and "holdout" not in report
 
 
 def test_bets_csv_lists_each_slip(repo, tmp_path):

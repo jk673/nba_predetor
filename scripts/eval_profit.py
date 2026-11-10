@@ -35,9 +35,9 @@ from src.betting.backtest import (
     select_slips,
     summarize,
 )
+from src.betting.probabilities import elo_home_probs
 from src.db.repository import DatabaseRepository
 from src.elo.engine import EloEngine
-from src.eval.backtest import backtest_elo
 
 logger = logging.getLogger(__name__)
 
@@ -71,9 +71,10 @@ def format_report(report: dict) -> str:
 
     def row(label: str, t: dict) -> str:
         roi = "   -  " if t["roi"] is None else f"{t['roi']:.3f}"
+        span = "" if t["roi_low"] is None else f"  (5%-95%: {t['roi_low']:.3f}-{t['roi_high']:.3f})"
         return (
             f"  {label:<8} slips={t['slips']:>5}  won={t['won']:>5}  "
-            f"staked={t['staked']:>11,}  returned={t['returned']:>13,.0f}  roi={roi}"
+            f"staked={t['staked']:>11,}  returned={t['returned']:>13,.0f}  roi={roi}{span}"
         )
 
     lines = [
@@ -82,13 +83,18 @@ def format_report(report: dict) -> str:
         + ("  [HOLD-OUT SEASONS INCLUDED]" if report["holdout_included"] else ""),
         f"Candidates: {report['candidates']}  skipped: {report['skipped'] or 'none'}",
     ]
-    for kind in KINDS:
-        overall = report["summary"][kind]["overall"]
-        lines.append(kind)
-        lines.append(row("overall", overall))
-        if overall["roi_low"] is not None:
-            lines.append(f"  roi 5%-95%: {overall['roi_low']:.3f} - {overall['roi_high']:.3f}")
-        lines.extend(row(season, t) for season, t in report["summary"][kind]["by_season"].items())
+
+    def block(summary: dict) -> None:
+        for kind in KINDS:
+            lines.append(kind)
+            lines.append(row("overall", summary[kind]["overall"]))
+            lines.extend(row(season, t) for season, t in summary[kind]["by_season"].items())
+
+    if "holdout" in report:
+        lines.append(f"=== HOLD-OUT JUDGEMENT: seasons {list(HOLDOUT_SEASONS)} only ===")
+        block(report["holdout"])
+        lines.append("=== All seasons pooled (not the judgement) ===")
+    block(report["summary"])
     return "\n".join(lines)
 
 
@@ -121,14 +127,11 @@ def main(argv: list[str] | None = None, repo: DatabaseRepository | None = None) 
         return 1
 
     engine = EloEngine(db_repo=repo, k_factor=args.k_factor, home_advantage=args.home_advantage)
-    predictions = backtest_elo(repo, engine, seasons)
-    # games.game_id is text in databases built by the migrations; proto_lines.game_id
-    # is an integer. Key both by integer.
-    home_probs = {int(p.game_id): p.home_win_prob for p in predictions}
-    season_by_game = {int(p.game_id): p.season for p in predictions}
+    lines = repo.get_proto_lines()
+    home_probs, season_by_game = elo_home_probs(repo, engine, lines, seasons)
 
     candidates, skipped = build_candidates(
-        repo.get_proto_lines(),
+        lines,
         repo.get_proto_snapshots_by_line(),
         home_probs,
         season_by_game,
@@ -136,6 +139,7 @@ def main(argv: list[str] | None = None, repo: DatabaseRepository | None = None) 
     )
     slips = select_slips(candidates, threshold=args.threshold)
 
+    holdout_included = max(seasons) >= FIRST_HOLDOUT_SEASON
     report = {
         "model": MODEL_NAME,
         "created_at": datetime.now().isoformat(timespec="seconds"),
@@ -146,13 +150,17 @@ def main(argv: list[str] | None = None, repo: DatabaseRepository | None = None) 
             "use_mov": engine.use_mov,
         },
         "seasons": seasons,
-        "holdout_included": max(seasons) >= FIRST_HOLDOUT_SEASON,
+        "holdout_included": holdout_included,
         "threshold": args.threshold,
         "odds_mode": args.odds,
         "candidates": len(candidates),
         "skipped": dict(skipped),
         "summary": summarize(slips),
     }
+
+    if holdout_included:
+        # The judgement is made on the held-out seasons alone, not on the pooled total.
+        report["holdout"] = summarize([s for s in slips if s.season in HOLDOUT_SEASONS])
 
     run_dir = args.runs_dir / f"{datetime.now():%Y%m%d_%H%M%S_%f}_profit_{MODEL_NAME}"
     run_dir.mkdir(parents=True, exist_ok=True)

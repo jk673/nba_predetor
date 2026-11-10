@@ -24,6 +24,7 @@ DEFAULT_THRESHOLD = 1.05  # minimum probability x odds for a line to be bet
 KINDS = ("single", "combo2", "combo3")
 COMBO_SIZES = {"combo2": 2, "combo3": 3}
 ODDS_MODES = ("evening", "closing")
+EV_TOLERANCE = 1e-9  # 0.7 x 1.5 is 1.0499999999999998 in floating point
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,24 @@ def _outcome(result: str, side: str) -> str:
     return "win" if result == side else "lose"
 
 
+def _history_ends_at_final_odds(line: Any, history: Sequence[Any]) -> bool:
+    """
+    Whether Betman's announced history of a line leads to its final odds.
+
+    If the last announced odds differ from the line's final odds, a change is
+    missing and the odds at earlier moments cannot be trusted. Our own polls
+    are observations, not announcements, and are left out of the check.
+    """
+    announced = [s for s in history if getattr(s, "source", None) != "poll"]
+    if not announced:
+        return True
+    last = max(announced, key=lambda s: s.observed_at)
+    return (round(last.home_odds, 2), round(last.away_odds, 2)) == (
+        round(line.home_odds, 2),
+        round(line.away_odds, 2),
+    )
+
+
 def build_candidates(
     lines: Iterable[Any],
     snapshots_by_line: Mapping[int, Sequence[Any]],
@@ -76,15 +95,16 @@ def build_candidates(
     Args:
         lines: ProtoLineRecord-like objects
         snapshots_by_line: Odds history per line id
-        home_probs: Our pre-game home win probability per game id
+        home_probs: Our home win probability per line id, as of the line's
+            purchase moment (see src.betting.probabilities)
         season_by_game: Season per game id
         odds_mode: "evening" prices a line at its purchase moment (see
             src.betting.odds); "closing" uses its last known odds, for reference
 
     Returns:
         Candidates ordered by purchase moment, and the number of lines left
-        out by reason: unlinked, no_probability, unsettled, not_on_sale,
-        duplicate_game.
+        out by reason: unlinked, no_probability, unsettled, untrusted_odds,
+        not_on_sale, duplicate_game.
     """
     if odds_mode not in ODDS_MODES:
         raise ValueError(f"odds_mode must be one of {ODDS_MODES}")
@@ -94,20 +114,24 @@ def build_candidates(
         if line.game_id is None:
             skipped["unlinked"] += 1
             continue
-        if line.game_id not in home_probs or line.game_id not in season_by_game:
+        if line.id not in home_probs or line.game_id not in season_by_game:
             skipped["no_probability"] += 1
             continue
         if line.result is None:
             skipped["unsettled"] += 1
             continue
+        history = snapshots_by_line.get(line.id, ())
+        if not _history_ends_at_final_odds(line, history):
+            skipped["untrusted_odds"] += 1
+            continue
         moment = purchase_moment(line.sale_end_utc, line.tipoff_utc)
-        priced = odds_at(snapshots_by_line.get(line.id, ()), moment)
+        priced = odds_at(history, moment)
         if priced is None:
             skipped["not_on_sale"] += 1
             continue
         if odds_mode == "closing":
             priced = (line.home_odds, line.away_odds)
-        home_prob = home_probs[line.game_id]
+        home_prob = home_probs[line.id]
         sides = [("home", home_prob, priced[0]), ("away", 1 - home_prob, priced[1])]
         side, prob, odds = max(sides, key=lambda s: s[1] * s[2])
         if line.game_id in by_game:  # lines are in round order: the later round wins
@@ -158,7 +182,7 @@ def select_slips(
     """
     groups: dict[tuple[int, datetime], list[Candidate]] = defaultdict(list)
     for candidate in candidates:
-        if candidate.ev >= threshold:
+        if candidate.ev >= threshold - EV_TOLERANCE:
             groups[(candidate.gm_ts, candidate.moment)].append(candidate)
 
     slips: list[Slip] = []
@@ -197,6 +221,11 @@ def _roi_interval(
     return float(low), float(high)
 
 
+def _totals_with_interval(slips: Sequence[Slip], n_boot: int, seed: int) -> dict:
+    low, high = _roi_interval(slips, n_boot, seed)
+    return {**_totals(slips), "roi_low": low, "roi_high": high}
+
+
 def summarize(slips: Sequence[Slip], n_boot: int = 1000, seed: int = 0) -> dict:
     """
     Totals per slip kind, overall and per season.
@@ -208,11 +237,12 @@ def summarize(slips: Sequence[Slip], n_boot: int = 1000, seed: int = 0) -> dict:
     summary: dict = {}
     for kind in KINDS:
         of_kind = [s for s in slips if s.kind == kind]
-        low, high = _roi_interval(of_kind, n_boot, seed)
         summary[kind] = {
-            "overall": {**_totals(of_kind), "roi_low": low, "roi_high": high},
+            "overall": _totals_with_interval(of_kind, n_boot, seed),
             "by_season": {
-                str(season): _totals([s for s in of_kind if s.season == season])
+                str(season): _totals_with_interval(
+                    [s for s in of_kind if s.season == season], n_boot, seed
+                )
                 for season in sorted({s.season for s in of_kind})
             },
         }

@@ -31,8 +31,8 @@ def line(line_id, game_id, home_odds, away_odds, result="home", single=False, gm
     )
 
 
-def snap(observed_at, home, away):
-    return SimpleNamespace(observed_at=observed_at, home_odds=home, away_odds=away)
+def snap(observed_at, home, away, source="change_notice"):
+    return SimpleNamespace(observed_at=observed_at, home_odds=home, away_odds=away, source=source)
 
 
 def opening(lines):
@@ -40,9 +40,11 @@ def opening(lines):
 
 
 def build(lines, probs, snapshots=None, **kw):
+    """probs: home win probability per game id (applied to every line of that game)."""
     seasons = {ln.game_id: 2025 for ln in lines if ln.game_id is not None}
+    line_probs = {ln.id: probs[ln.game_id] for ln in lines if ln.game_id in probs}
     return build_candidates(
-        lines, opening(lines) if snapshots is None else snapshots, probs, seasons, **kw
+        lines, opening(lines) if snapshots is None else snapshots, line_probs, seasons, **kw
     )
 
 
@@ -85,7 +87,7 @@ def test_lines_that_cannot_be_bet_are_skipped_and_counted():
 
 
 def test_a_game_listed_in_two_rounds_is_bet_once_in_the_later_round():
-    lines = [line(1, 11, 1.5, 2.4, gm_ts=250139), line(2, 11, 1.6, 2.3, gm_ts=250140)]
+    lines = [line(2, 11, 1.6, 2.3, gm_ts=250140), line(1, 11, 1.5, 2.4, gm_ts=250139)]
 
     candidates, skipped = build(lines, {11: 0.5})
 
@@ -244,3 +246,62 @@ def test_summarize_is_reproducible():
     slips = select_slips(candidates, threshold=1.05)
 
     assert summarize(slips) == summarize(slips)
+
+
+# --- review fixes -------------------------------------------------------------
+
+
+def test_winning_away_pick_pays_the_away_odds():
+    candidates, _ = build([line(1, 11, 1.50, 2.40, result="away", single=True)], {11: 0.50})
+
+    (slip,) = select_slips(candidates, threshold=1.05)
+
+    assert (slip.legs[0].side, slip.legs[0].outcome) == ("away", "win")
+    assert slip.payout == pytest.approx(2.40 * STAKE)
+
+
+def test_line_whose_history_does_not_end_at_its_final_odds_is_skipped():
+    # The last announced change says 1.90 but the line closed at 1.84: a change is
+    # missing, so the odds at any earlier moment cannot be trusted.
+    ln = line(1, 11, 1.84, 1.65)
+    snapshots = {1: [snap(OPENED, 2.11, 1.50), snap(datetime(2025, 11, 25, 3, 0), 1.90, 1.60)]}
+
+    candidates, skipped = build([ln], {11: 0.60}, snapshots)
+
+    assert candidates == [] and skipped == {"untrusted_odds": 1}
+
+
+def test_our_own_poll_snapshots_do_not_make_a_line_untrusted():
+    ln = line(1, 11, 1.84, 1.65)
+    poll = SimpleNamespace(
+        observed_at=datetime(2025, 11, 26, 10, 0), home_odds=1.84, away_odds=1.65, source="poll"
+    )
+    snapshots = {1: [snap(OPENED, 1.84, 1.65), poll]}
+
+    candidates, skipped = build([ln], {11: 0.60}, snapshots)
+
+    assert len(candidates) == 1 and skipped == {}
+
+
+def test_threshold_is_inclusive_despite_float_rounding():
+    # 0.7 * 1.5 is 1.0499999999999998 in floating point.
+    candidates, _ = build([line(1, 11, 1.50, 1.10, single=True)], {11: 0.70})
+
+    assert len(select_slips(candidates, threshold=1.05)) == 1
+
+
+def test_interval_of_identical_slips_is_their_return_rate():
+    candidates = candidates_for([(i, 0.60, 2.00, 1.80, "home", True) for i in range(1, 6)])
+    singles = [s for s in select_slips(candidates, threshold=1.05) if s.kind == "single"]
+
+    overall = summarize(singles, n_boot=50)["single"]["overall"]
+
+    assert (overall["roi_low"], overall["roi"], overall["roi_high"]) == (2.0, 2.0, 2.0)
+
+
+def test_each_season_row_has_its_own_interval():
+    candidates = candidates_for([(1, 0.60, 2.00, 1.80, "home", True)])
+
+    season = summarize(select_slips(candidates, threshold=1.05))["single"]["by_season"]["2025"]
+
+    assert (season["roi_low"], season["roi_high"]) == (2.0, 2.0)
