@@ -122,8 +122,10 @@ def main(argv: list[str] | None = None, repo: DatabaseRepository | None = None) 
 
     engine = EloEngine(db_repo=repo, k_factor=args.k_factor, home_advantage=args.home_advantage)
     predictions = backtest_elo(repo, engine, seasons)
-    home_probs = {p.game_id: p.home_win_prob for p in predictions}
-    season_by_game = {p.game_id: p.season for p in predictions}
+    # games.game_id is text in databases built by the migrations; proto_lines.game_id
+    # is an integer. Key both by integer.
+    home_probs = {int(p.game_id): p.home_win_prob for p in predictions}
+    season_by_game = {int(p.game_id): p.season for p in predictions}
 
     candidates, skipped = build_candidates(
         repo.get_proto_lines(),

@@ -4,6 +4,7 @@ Tests for the profit validation script: seasons used, hold-out handling and outp
 
 import csv
 import json
+import sqlite3
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -156,3 +157,45 @@ def test_skipped_lines_are_reported(repo, tmp_path):
 
     assert report["skipped"] == {"unlinked": 1}
     assert report["candidates"] == 1
+
+
+GAMES_TABLE_AS_MIGRATED = """
+CREATE TABLE games (
+    id INTEGER NOT NULL,
+    game_id VARCHAR NOT NULL,
+    date DATE NOT NULL,
+    season INTEGER NOT NULL,
+    home_team_id INTEGER NOT NULL,
+    away_team_id INTEGER NOT NULL,
+    home_score INTEGER,
+    away_score INTEGER,
+    status VARCHAR,
+    venue VARCHAR,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE (game_id)
+)
+"""
+
+
+@pytest.fixture
+def text_id_repo(tmp_path):
+    """A database whose games.game_id is text, as in databases built by the migrations.
+
+    The live database is like this: game ids come back as str from ``games``
+    but as int from ``proto_lines``.
+    """
+    path = tmp_path / "text_ids.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute(GAMES_TABLE_AS_MIGRATED)
+    return DatabaseRepository(f"sqlite:///{path}")
+
+
+def test_lines_get_probabilities_when_game_ids_are_stored_as_text(text_id_repo, tmp_path):
+    add_game_with_line(text_id_repo, 401810317, date(2023, 11, 15), 2023)
+
+    _, report = run(text_id_repo, tmp_path)
+
+    assert report["skipped"] == {}
+    assert report["summary"]["single"]["overall"]["slips"] == 1

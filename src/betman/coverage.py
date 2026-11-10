@@ -49,14 +49,16 @@ def season_coverage(repo: DatabaseRepository) -> list[SeasonCoverage]:
         games = session.query(GameRecord).filter(GameRecord.status.in_(COMPLETED_STATUSES)).all()
         lines = session.query(ProtoLineRecord).filter(ProtoLineRecord.game_id.isnot(None)).all()
 
-    games_by_id = {game.game_id: game for game in games}
+    # games.game_id is text in databases built by the migrations but proto_lines.game_id
+    # is an integer, so both sides are compared as integers.
+    games_by_id = {int(game.game_id): game for game in games}
     games_per_season: dict[int, int] = defaultdict(int)
     for game in games:
         games_per_season[game.season] += 1
 
     lines_per_season: dict[int, list[tuple[ProtoLineRecord, GameRecord]]] = defaultdict(list)
     for line in lines:
-        game = games_by_id.get(line.game_id)
+        game = games_by_id.get(int(line.game_id))
         if game is not None:
             lines_per_season[game.season].append((line, game))
 

@@ -4,6 +4,7 @@ Betman's settled results agree with the stored scores.
 """
 
 import json
+import sqlite3
 from datetime import UTC, date, datetime
 
 import pytest
@@ -199,3 +200,45 @@ def test_lines_without_result_on_finished_games_are_counted(repo):
     add_line(repo, 120, 1, "bos", "det", 1.84, 1.65, None)
 
     assert one(season_coverage(repo), 2025).unsettled_lines == 1
+
+
+GAMES_TABLE_AS_MIGRATED = """
+CREATE TABLE games (
+    id INTEGER NOT NULL,
+    game_id VARCHAR NOT NULL,
+    date DATE NOT NULL,
+    season INTEGER NOT NULL,
+    home_team_id INTEGER NOT NULL,
+    away_team_id INTEGER NOT NULL,
+    home_score INTEGER,
+    away_score INTEGER,
+    status VARCHAR,
+    venue VARCHAR,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE (game_id)
+)
+"""
+
+
+@pytest.fixture
+def text_id_repo(tmp_path):
+    """A database whose games.game_id is text, as in databases built by the migrations.
+
+    The live database is like this: game ids come back as str from ``games``
+    but as int from ``proto_lines``.
+    """
+    path = tmp_path / "text_ids.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute(GAMES_TABLE_AS_MIGRATED)
+    return DatabaseRepository(f"sqlite:///{path}")
+
+
+def test_lines_are_matched_when_game_ids_are_stored_as_text(text_id_repo):
+    add_game(text_id_repo, 401810317, "bos", "det", 117, 114)
+    add_line(text_id_repo, 120, 401810317, "bos", "det", 1.84, 1.65, "home")
+
+    c = one(season_coverage(text_id_repo), 2025)
+
+    assert (c.lines, c.games_with_line) == (1, 1)
