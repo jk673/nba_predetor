@@ -3,6 +3,7 @@ Rolling statistics feature extraction.
 """
 
 import logging
+from datetime import date
 
 from ..db.repository import DatabaseRepository
 
@@ -30,6 +31,7 @@ class RollingStatsExtractor:
         team_id: int,
         season: int,
         window: int = 10,
+        before_date: date | None = None,
     ) -> float:
         """
         Calculate rolling win rate over recent games.
@@ -43,7 +45,9 @@ class RollingStatsExtractor:
             Win rate over the window (0.0 to 1.0)
         """
         try:
-            games = self.db_repo.get_team_games(team_id, season)
+            games = self.db_repo.get_team_games(
+                team_id, season, before_date=before_date or date.today()
+            )
             completed_games = [g for g in games if g.is_completed]
 
             # Take most recent games
@@ -79,6 +83,7 @@ class RollingStatsExtractor:
         team_id: int,
         season: int,
         window: int = 10,
+        before_date: date | None = None,
     ) -> float:
         """
         Calculate rolling average point differential.
@@ -92,7 +97,9 @@ class RollingStatsExtractor:
             Average point differential (positive = team scores more)
         """
         try:
-            games = self.db_repo.get_team_games(team_id, season)
+            games = self.db_repo.get_team_games(
+                team_id, season, before_date=before_date or date.today()
+            )
             completed_games = [g for g in games if g.is_completed]
 
             # Take most recent games
@@ -127,6 +134,7 @@ class RollingStatsExtractor:
         away_team_id: int,
         season: int,
         window: int = 10,
+        before_date: date | None = None,
     ) -> dict:
         """
         Extract rolling statistics features for a matchup.
@@ -140,11 +148,19 @@ class RollingStatsExtractor:
         Returns:
             Dictionary of rolling stats features
         """
-        home_win_rate = self.calculate_rolling_win_rate(home_team_id, season, window)
-        away_win_rate = self.calculate_rolling_win_rate(away_team_id, season, window)
+        home_win_rate = self.calculate_rolling_win_rate(
+            home_team_id, season, window, before_date=before_date
+        )
+        away_win_rate = self.calculate_rolling_win_rate(
+            away_team_id, season, window, before_date=before_date
+        )
 
-        home_point_diff = self.calculate_rolling_point_diff(home_team_id, season, window)
-        away_point_diff = self.calculate_rolling_point_diff(away_team_id, season, window)
+        home_point_diff = self.calculate_rolling_point_diff(
+            home_team_id, season, window, before_date=before_date
+        )
+        away_point_diff = self.calculate_rolling_point_diff(
+            away_team_id, season, window, before_date=before_date
+        )
 
         return {
             "rolling_win_rate_home": home_win_rate,

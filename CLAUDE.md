@@ -19,9 +19,9 @@
 - src/                : core python package
 - src/ingest/         : data ingestion (API, scraping, caching)
 - src/features/       : feature engineering, dataset building
-- src/models/         : training/inference code
+- src/predict/        : offline Elo prediction CLI (ML models are not implemented)
 - src/eval/           : evaluation + calibration + metrics
-- src/api/            : FastAPI (or similar) serving layer
+- dashboard/          : Streamlit view of saved predictions
 - scripts/            : runnable scripts (train, backfill, eval)
 - tests/              : pytest
 - data/               : local cache (ignored), raw/interim/processed
@@ -66,7 +66,7 @@
   - python -m venv .venv && source .venv/bin/activate
 - Install:
   - pip install -U pip
-  - pip install -r requirements.txt
+  - pip install -e ".[dev]"
 ### Quality
 - Format:
   - ruff format .
@@ -75,12 +75,12 @@
 - Tests:
   - pytest -q
 ### Run
-- Train:
-  - python -m scripts.train --config configs/default.yaml
-- Evaluate:
-  - python -m scripts.eval --run-id <ID>
-- API:
-  - uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
+- Collect schedules (external API):
+  - python -m scripts.backfill_schedule
+- Predict stored games:
+  - python -m src.predict
+- Dashboard:
+  - streamlit run dashboard/app.py
 
 ## Coding Style
 - Python:
@@ -161,3 +161,8 @@ StatPal API 관련 작업 시 아래 문서를 참조하세요:
 - **API 엔드포인트 상세**: `STATPAL_API/Features_Included/` 폴더
 
 > **Claude Code 지시**: StatPal API를 활용하는 코드 작성 시, 위 폴더의 마크다운 파일을 Read 도구로 읽어서 정확한 API 스펙(엔드포인트, 응답 구조, 에러 처리 등)을 확인하세요.
+
+## Development workflow
+- Develop and review changes in Git and GitHub without Jira integration.
+- No Jira issue key is required in branch names, commits, or PR titles.
+- CI runs offline pytest tests; external API integration tests are opt-in.

@@ -256,28 +256,8 @@ class SeasonBackfiller:
         if team_name in self._team_cache:
             return self._team_cache[team_name]
 
-        # Use API team_id if available, else derive from abbreviation
-        if team_api_id:
-            team_id = str(team_api_id)
-        else:
-            abbr = TEAM_NAME_TO_ABBR.get(team_name, team_name[:3].lower())
-            team_id = abbr.lower()
-
         if self.repo:
-            # Check if team exists
-            existing = self.repo.get_team(team_id)
-            if not existing:
-                # Create team record
-                abbr = TEAM_NAME_TO_ABBR.get(team_name, team_name[:3].lower())
-                existing = self.repo.upsert_team(
-                    {
-                        "team_id": team_id,
-                        "name": team_name,
-                        "abbreviation": abbr.upper(),
-                    }
-                )
-                logger.info(f"Created team: {team_name} (API ID: {team_id})")
-
+            existing = self.repo.get_or_create_team(name=team_name, api_id=team_api_id)
             self._team_cache[team_name] = existing.id
             return existing.id
 

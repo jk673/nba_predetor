@@ -192,3 +192,20 @@ CREATE TABLE IF NOT EXISTS roster_history (
 -- ============================================
 -- End of table creation script
 -- ============================================
+
+
+-- Latest Elo baseline prediction per game/model.
+CREATE TABLE IF NOT EXISTS predictions (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER NOT NULL REFERENCES games(game_id),
+    model_type VARCHAR(50) NOT NULL,
+    home_win_prob_elo FLOAT NOT NULL CHECK (home_win_prob_elo BETWEEN 0 AND 1),
+    home_win_prob_ml FLOAT NOT NULL CHECK (home_win_prob_ml BETWEEN 0 AND 1),
+    home_team_elo FLOAT NOT NULL,
+    away_team_elo FLOAT NOT NULL,
+    features JSON NOT NULL,
+    actual_home_win BOOLEAN,
+    created_at DATETIME,
+    updated_at DATETIME,
+    CONSTRAINT uq_predictions_game_model UNIQUE (game_id, model_type)
+);

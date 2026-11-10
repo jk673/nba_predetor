@@ -415,7 +415,7 @@ class DailyCollectionOrchestrator:
         """
         start_time = datetime.now()
         token = CURRENT_PHASE.set(phase_name)
-        self.logger.info(f"\n{'='*60}")
+        self.logger.info(f"\n{'=' * 60}")
         self.logger.info(f"PHASE: {phase_name}")
         self.logger.info(f"Started at: {start_time.isoformat()}")
         self.logger.info("=" * 60)
@@ -481,8 +481,17 @@ class DailyCollectionOrchestrator:
                     stats_dict.get("total_errors", 0),
                 )
 
-                result.success = True
-                self.logger.info(f"Phase {phase_name} completed successfully")
+                result.success = result.errors == 0
+                report = getattr(stats, "validation_report", None)
+                if report is not None and report.has_critical_issues():
+                    result.success = False
+                if result.success:
+                    self.logger.info(f"Phase {phase_name} completed successfully")
+                else:
+                    result.error_message = (
+                        f"Collection reported {result.errors} errors or critical validation issues"
+                    )
+                    self.logger.error(f"Phase {phase_name}: {result.error_message}")
 
             except Exception as e:
                 result.error_message = f"{type(e).__name__}: {str(e)}"
@@ -810,7 +819,7 @@ Cron Setup:
             return 0
         else:
             logger.warning(
-                f"Daily collection completed with failures: " f"{', '.join(summary.failed_phases)}"
+                f"Daily collection completed with failures: {', '.join(summary.failed_phases)}"
             )
             return 1
 

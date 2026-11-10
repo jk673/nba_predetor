@@ -3,7 +3,7 @@ Rest and back-to-back game feature extraction.
 """
 
 import logging
-from datetime import datetime
+from datetime import date, datetime
 
 from ..db.repository import DatabaseRepository
 
@@ -26,7 +26,9 @@ class RestAdvantageExtractor:
         """
         self.db_repo = db_repo or DatabaseRepository()
 
-    def get_days_since_last_game(self, team_id: int, current_date: datetime, season: int) -> int:
+    def get_days_since_last_game(
+        self, team_id: int, current_date: date | datetime, season: int
+    ) -> int:
         """
         Get number of days since team's last game.
 
@@ -39,16 +41,19 @@ class RestAdvantageExtractor:
             Number of days since last game (0 if back-to-back)
         """
         try:
-            games = self.db_repo.get_team_games(team_id, season)
+            current_date = (
+                current_date.date() if isinstance(current_date, datetime) else current_date
+            )
+            games = self.db_repo.get_team_games(team_id, season, before_date=current_date)
 
             # Find most recent game before current_date
-            previous_games = [g for g in games if g.game_date < current_date and g.is_completed]
+            previous_games = [g for g in games if g.is_completed]
 
             if not previous_games:
                 return 7  # Default: well-rested
 
             last_game = max(previous_games, key=lambda g: g.game_date)
-            days_rest = (current_date.date() - last_game.game_date.date()).days
+            days_rest = (current_date - last_game.game_date).days - 1
 
             return days_rest
 
@@ -56,7 +61,7 @@ class RestAdvantageExtractor:
             logger.error(f"Failed to get days since last game for team {team_id}: {e}")
             return 3  # Default: moderate rest
 
-    def is_back_to_back(self, team_id: int, current_date: datetime, season: int) -> bool:
+    def is_back_to_back(self, team_id: int, current_date: date | datetime, season: int) -> bool:
         """
         Check if team is playing on consecutive days (back-to-back).
 

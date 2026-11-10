@@ -575,3 +575,13 @@ class TestDataIntegrity:
                 VALUES (101, 1, 1, 28)
                 """
             )
+
+
+def test_raw_ddl_includes_prediction_storage(tmp_path):
+    from src.db.initialize import initialize_database
+
+    db_path = str(tmp_path / "predictions.db")
+    initialize_database(db_path)
+    with sqlite3.connect(db_path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(predictions)")}
+        assert {"game_id", "model_type", "features", "home_win_prob_elo"} <= columns

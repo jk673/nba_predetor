@@ -132,6 +132,7 @@ dmypy.json
 
 # Project specific
 data/
+runs/
 models/
 *.db
 *.sqlite
@@ -145,3 +146,4 @@ logs/
 # LLM Prompts
 prmopt
 prompt*
+tmp*

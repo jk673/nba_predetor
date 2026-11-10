@@ -83,6 +83,56 @@ TEAM_FULL_NAMES = {
     "wsh": "Washington Wizards",
 }
 
+# Alternative abbreviations (other data sources, legacy rows) -> canonical StatPal abbreviation
+TEAM_ABBR_ALIASES: dict[str, str] = {
+    "bk": "bkn",
+    "brk": "bkn",
+    "nj": "bkn",
+    "cho": "cha",
+    "gsw": "gs",
+    "nop": "no",
+    "nor": "no",
+    "nyk": "ny",
+    "pho": "phx",
+    "sas": "sa",
+    "uta": "utah",
+    "was": "wsh",
+}
+
+# Full-name variants the API may return -> canonical StatPal abbreviation
+_TEAM_NAME_VARIANTS: dict[str, str] = {
+    "la clippers": "lac",
+    "la lakers": "lal",
+}
+
+# Lowercased full name -> canonical StatPal abbreviation
+_TEAM_NAME_TO_ABBR: dict[str, str] = {
+    **{name.lower(): abbr for abbr, name in TEAM_FULL_NAMES.items()},
+    **_TEAM_NAME_VARIANTS,
+}
+
+
+def resolve_team_abbr(identifier: str | None) -> str | None:
+    """
+    Resolve any known team identifier to the canonical StatPal abbreviation.
+
+    Accepts a canonical abbreviation ("ny"), a known alias ("NYK") or a full
+    team name ("New York Knicks"), case-insensitively. This is the single place
+    that decides which of the 30 NBA teams an identifier refers to.
+
+    Args:
+        identifier: Abbreviation, alias or full team name
+
+    Returns:
+        Canonical lowercase abbreviation, or None if the identifier is not an NBA team
+    """
+    if not identifier:
+        return None
+    key = " ".join(str(identifier).lower().split())
+    if key in NBA_TEAM_ABBREVIATIONS_SET:
+        return key
+    return TEAM_ABBR_ALIASES.get(key) or _TEAM_NAME_TO_ABBR.get(key)
+
 
 def get_team_abbreviations() -> list[str]:
     """

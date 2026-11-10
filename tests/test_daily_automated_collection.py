@@ -74,6 +74,7 @@ def mock_collectors():
     ):
         # Configure mock return values
         mock_stats = MagicMock()
+        mock_stats.validation_report = None
         mock_stats.to_dict.return_value = {
             "total_fetched": 10,
             "new_inserted": 5,
@@ -820,3 +821,24 @@ class TestErrorHandling:
 
             # Should initialize without error
             assert orchestrator.dry_run is True
+
+
+def test_phase_with_reported_errors_fails(mock_db_repository, mock_rate_limiter):
+    orchestrator = DailyCollectionOrchestrator(dry_run=True, use_mock=True, interval_seconds=0)
+    result = orchestrator._run_phase("daily_games", lambda: {"errors": 2, "total_fetched": 3})
+    assert result.success is False
+    assert result.errors == 2
+    orchestrator.summary.phase_results.append(result)
+    assert not orchestrator.summary.all_phases_succeeded
+
+
+def test_critical_validation_makes_phase_fail(mock_db_repository, mock_rate_limiter):
+    from types import SimpleNamespace
+
+    stats = SimpleNamespace(
+        to_dict=lambda: {"errors": 0},
+        validation_report=SimpleNamespace(has_critical_issues=lambda: True),
+    )
+    orchestrator = DailyCollectionOrchestrator(dry_run=True, use_mock=True, interval_seconds=0)
+    result = orchestrator._run_phase("daily_games", lambda: stats)
+    assert result.success is False

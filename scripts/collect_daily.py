@@ -66,10 +66,11 @@ class CollectionStats:
     skipped_not_finished: int = 0
     errors: int = 0
     day_stats: dict[str, dict[str, int]] = field(default_factory=dict)
+    validation_report: Any = None  # Optional ValidationReport from post-collection validation
 
     def to_dict(self) -> dict[str, Any]:
         """Convert stats to dictionary for logging."""
-        return {
+        result = {
             "total_fetched": self.total_fetched,
             "new_inserted": self.new_inserted,
             "updated": self.updated,
@@ -78,6 +79,9 @@ class CollectionStats:
             "errors": self.errors,
             "day_stats": self.day_stats,
         }
+        if self.validation_report is not None:
+            result["validation"] = self.validation_report.to_dict()
+        return result
 
     def log_summary(self) -> None:
         """Log a structured summary of collection stats."""
@@ -266,16 +270,8 @@ class DailyCollector:
 
     def _ensure_team_exists(self, team_name: str, team_api_id: str | None = None) -> int:
         """Ensure team exists in database and return its ID."""
-        team_id = str(team_api_id) if team_api_id else team_name[:3].lower()
-
         if self.repo:
-            existing = self.repo.get_team(team_id)
-            if not existing:
-                abbr = team_name[:3].upper()
-                existing = self.repo.upsert_team(
-                    {"team_id": team_id, "name": team_name, "abbreviation": abbr}
-                )
-            return existing.id
+            return self.repo.get_or_create_team(name=team_name, api_id=team_api_id).id
 
         # Fallback for dry-run mode: use deterministic hash
         return generate_deterministic_id(team_name, max_value=1_000_000)
@@ -392,9 +388,12 @@ class DailyCollector:
 
         return day_stats
 
-    def collect_all(self) -> CollectionStats:
+    def collect_all(self, run_validation: bool = True) -> CollectionStats:
         """
         Collect games for all configured day offsets (d-1 to d-N).
+
+        Args:
+            run_validation: If True, run post-collection validation (default: True)
 
         Returns:
             CollectionStats with summary of the run
@@ -415,7 +414,46 @@ class DailyCollector:
                 # Continue with other days even if one fails
 
         self.stats.log_summary()
+
+        # Run post-collection validation
+        if run_validation and not self.dry_run:
+            validation_report = self._run_validation()
+            self.stats.validation_report = validation_report
+
+            if validation_report.has_critical_issues():
+                logger.error("Critical data validation issues found!")
+                # Automatically send notification on critical issues
+                if self.notify_webhook:
+                    self.send_validation_notification(validation_report)
+            elif validation_report.has_warnings():
+                logger.warning("Data validation warnings found")
+                # Automatically send notification on warnings
+                if self.notify_webhook:
+                    self.send_validation_notification(validation_report)
+            else:
+                logger.info("✅ All validation checks passed")
+
         return self.stats
+
+    def _run_validation(self):
+        """
+        Run post-collection validation checks.
+
+        Uses validate_post_collection to calculate expected game counts
+        based on collection stats for more accurate completeness validation.
+
+        Returns:
+            ValidationReport with validation results
+        """
+        from src.db.validation import DataValidator
+
+        logger.info("Running post-collection validation...")
+
+        validator = DataValidator(repo=self.repo)
+
+        # Use validate_post_collection which calculates expected game counts
+        # based on collection stats
+        return validator.validate_post_collection(collection_stats=self.stats)
 
     def send_failure_notification(self, error_message: str) -> bool:
         """
@@ -458,6 +496,67 @@ class DailyCollector:
             logger.error(f"Failed to send notification: {e}")
             return False
 
+    def send_validation_notification(self, report) -> bool:
+        """
+        Send validation notification via webhook.
+
+        Args:
+            report: ValidationReport object with validation results
+
+        Returns:
+            True if notification was sent, False otherwise
+        """
+        if self._notification_sent:
+            logger.info("Notification already sent, skipping duplicate")
+            return False
+
+        if not self.notify_webhook:
+            logger.warning("No webhook URL configured for notifications")
+            return False
+
+        try:
+            # Determine notification level
+            if report.has_critical_issues():
+                icon = "🚨"
+                level = "CRITICAL"
+            elif report.has_warnings():
+                icon = "⚠️"
+                level = "WARNING"
+            else:
+                icon = "✅"
+                level = "INFO"
+
+            payload = {
+                "text": (
+                    f"{icon} *NBA Data Validation - {level}*\n"
+                    f"Collection Date: {datetime.now().date()}\n"
+                    f"\n"
+                    f"*Summary:*\n"
+                    f"• Total games collected: {self.stats.new_inserted + self.stats.updated}\n"
+                    f"• Duplicates found: {report.duplicate_count}\n"
+                    f"• Missing games: {report.missing_count}\n"
+                    f"• Data issues: {report.issue_count}\n"
+                    f"\n"
+                    f"*Details:*\n"
+                    f"```\n{report.to_detailed_string()}\n```"
+                ),
+            }
+
+            response = requests.post(
+                self.notify_webhook,
+                json=payload,
+                timeout=10,
+            )
+            response.raise_for_status()
+
+            self._notification_sent = True
+            logger.info("Validation notification sent successfully")
+            return True
+
+        except Exception as e:
+            logger.error(f"Failed to send validation notification: {e}")
+            return False
+
 
 def main():
     """Main entry point for daily collection script."""
@@ -477,6 +576,11 @@ def main():
         "--notify-on-failure",
         action="store_true",
         help="Send notification on failure",
+    )
+    parser.add_argument(
+        "--skip-validation",
+        action="store_true",
+        help="Skip post-collection validation",
     )
     parser.add_argument(
         "--verbose",
@@ -502,8 +606,9 @@ def main():
     )
 
     try:
-        stats = collector.collect_all()
+        stats = collector.collect_all(run_validation=not args.skip_validation)
 
+        # Check for collection errors
         if stats.errors > 0:
             logger.warning(f"Collection completed with {stats.errors} errors")
             if args.notify_on_failure:
@@ -511,6 +616,17 @@ def main():
                     f"Collection completed with {stats.errors} errors"
                 )
             sys.exit(1)
+
+        # Check for validation issues
+        if stats.validation_report is not None:
+            if stats.validation_report.has_critical_issues():
+                logger.error("Validation found critical issues")
+                if args.notify_on_failure:
+                    collector.send_validation_notification(stats.validation_report)
+                sys.exit(1)
+            elif stats.validation_report.has_warnings() and args.notify_on_failure:
+                # Send warning notifications but don't fail
+                collector.send_validation_notification(stats.validation_report)
 
         logger.info("Collection completed successfully")
         sys.exit(0)

@@ -4,6 +4,7 @@ Elo rating engine for NBA teams.
 
 import logging
 import os
+from datetime import date
 
 from dotenv import load_dotenv
 
@@ -130,6 +131,7 @@ class EloEngine:
         away_score: int,
         season: int,
         game_id: int | None = None,
+        persist: bool = True,
     ) -> tuple[float, float]:
         """
         Update Elo ratings after a game.
@@ -171,8 +173,9 @@ class EloEngine:
         new_away_elo = calculate_elo_change(away_elo, away_actual, away_expected, k_factor)
 
         # Save to database
-        self.db_repo.save_elo_rating(home_team_id, new_home_elo, season, game_id)
-        self.db_repo.save_elo_rating(away_team_id, new_away_elo, season, game_id)
+        if persist:
+            self.db_repo.save_elo_rating(home_team_id, new_home_elo, season, game_id)
+            self.db_repo.save_elo_rating(away_team_id, new_away_elo, season, game_id)
 
         # Update cache
         self._ratings_cache[(home_team_id, season)] = new_home_elo
@@ -214,3 +217,29 @@ class EloEngine:
                 f"Reset team {team.team_id} for season {season}: "
                 f"{prev_rating:.1f} -> {new_rating:.1f}"
             )
+
+    def replay_before(self, season: int, before_date: date) -> int:
+        """Rebuild season ratings in memory using only earlier completed games.
+
+        Ratings start at the initial value each season. Replaying avoids duplicate
+        updates on reruns and incorporates corrected scores without stale history.
+        """
+        self._ratings_cache.clear()
+        for team in self.db_repo.get_all_teams():
+            self._ratings_cache[(team.id, season)] = self.initial_rating
+        count = 0
+        for game in self.db_repo.get_season_games(season, before_date):
+            if not game.is_completed or game.home_score is None or game.away_score is None:
+                continue
+            if game.home_score == game.away_score:
+                continue
+            self.update_ratings(
+                game.home_team_id,
+                game.away_team_id,
+                game.home_score,
+                game.away_score,
+                season,
+                persist=False,
+            )
+            count += 1
+        return count

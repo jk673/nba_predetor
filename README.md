@@ -1,346 +1,155 @@
 # NBA Predictor 🏀
 
-NBA win probability prediction system combining **Elo ratings (P0)** with **ML-based corrections** from injury data, roster strength, head-to-head matchups, rest advantages, and rolling statistics.
+NBA 경기 데이터를 수집하고, 과거 경기 결과로 계산한 Elo 승률을 저장·조회하는 Python 프로젝트입니다.
 
-## Architecture
+현재 실행 가능한 예측 모델은 **Elo baseline (`elo_v1`)**입니다. ML 학습·보정 모델과 자동 백테스트는 아직 구현되지 않았습니다. 부상·로스터 데이터는 수집할 수 있지만 현재 승률에는 반영하지 않습니다.
 
-The system follows a modular **Elo + ML correction** approach:
+## Development workflow
 
-1. **Elo Engine** calculates base win probability (P0) from team ratings
-2. **Feature Extractors** gather contextual data (injuries, roster, H2H, rest, form)
-3. **ML Models** apply corrections to P0 (Logistic Regression, LightGBM, XGBoost)
-4. **Residual Mode** predicts deviations from Elo baseline for better calibration
+Jira 없이 Git/GitHub와 pytest로 개발합니다. 브랜치·커밋·PR 제목에 이슈 키가 필요하지 않으며, 병합 시 외부 이슈 상태를 변경하지 않습니다. CI는 외부 API를 호출하는 통합 테스트를 제외하고 실행합니다.
 
-## Project Structure
+## Setup
 
-```
-nba_predetor/
-├── src/
-│   ├── statpal/          # StatPal API client (retry, backoff, caching)
-│   │   ├── client.py     # API client with exponential backoff
-│   │   └── models.py     # Pydantic data models
-│   ├── db/               # Database layer (SQLAlchemy)
-│   │   ├── schema.py     # ORM models
-│   │   └── repository.py # Repository pattern for data access
-│   ├── elo/              # Elo rating system
-│   │   ├── calculator.py # Elo formulas
-│   │   └── engine.py     # Elo rating engine (P0 calculation)
-│   ├── features/         # Feature engineering
-│   │   ├── injury.py     # Injury impact features
-│   │   ├── roster.py     # Roster power features
-│   │   ├── h2h.py        # Head-to-head features
-│   │   ├── rest.py       # Rest/back-to-back features
-│   │   └── rolling.py    # Rolling stats features
-│   ├── models/           # ML models
-│   │   ├── trainer.py    # Model training
-│   │   ├── predictor.py  # Inference
-│   │   └── ensemble.py   # Ensemble predictions
-│   ├── predict/          # Prediction runner
-│   │   ├── __init__.py   # Tomorrow's game predictor
-│   │   └── __main__.py   # Entry point (python -m src.predict)
-│   └── eval/             # Evaluation metrics
-│       └── metrics.py    # Accuracy, log loss, Brier score, calibration
-├── dashboard/            # Streamlit dashboard
-│   └── app.py            # Interactive UI
-├── configs/              # Configuration files
-│   └── default.yaml      # Default settings
-├── tests/                # Test suite
-│   ├── test_imports.py
-│   ├── test_elo.py
-│   └── test_db.py
-├── .env.example          # Environment variables template
-├── pyproject.toml        # Project dependencies
-├── Makefile              # Common commands
-└── README.md             # This file
-```
+Python 3.12를 권장합니다.
 
-## Installation
-
-### Prerequisites
-
-- Python 3.9+
-- pip
-
-### Setup
-
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/jk673/nba_predetor.git
-   cd nba_predetor
-   ```
-
-2. **Install dependencies**
-   ```bash
-   make install
-   # or
-   pip install -e .
-   ```
-
-3. **Install development dependencies** (optional)
-   ```bash
-   make install-dev
-   # or
-   pip install -e ".[dev]"
-   ```
-
-4. **Configure environment**
-   ```bash
-   cp .env.example .env
-   # Edit .env and set STATPAL_ACCESS_KEY
-   ```
-
-## Usage
-
-### Running Predictions
-
-Predict tomorrow's games:
 ```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env
+```
+
+`.env`의 `STATPAL_ACCESS_KEY`와 `DATABASE_URL`을 설정하세요. API 키는 수집할 때 필요하며 저장된 데이터로 예측할 때는 필요하지 않습니다.
+
+## Run
+
+```bash
+# 스키마 적용 (기존 Alembic 관리 DB 또는 새 DB)
+python -m scripts.db.migrate upgrade
+
+# 시즌 일정·결과 수집: 실제 API를 호출합니다.
+python -m scripts.backfill_schedule
+
+# 최근 결과 갱신 및 검증
+python -m scripts.collect_daily --days 7
+
+# 저장된 내일 경기 예측
 python -m src.predict
-# or
-make run-predict
-```
+# 특정 날짜: python -m src.predict --date YYYY-MM-DD
 
-The prediction pipeline:
-1. Fetches tomorrow's games from StatPal API
-2. Calculates Elo P0 for each matchup
-3. Extracts features (injury, roster, H2H, rest, rolling)
-4. Applies ML correction (if model trained)
-5. Saves predictions to database
-
-### Dashboard
-
-Launch the interactive Streamlit dashboard:
-```bash
+# 저장된 예측 조회
 streamlit run dashboard/app.py
-# or
-make run-dashboard
 ```
 
-Features:
-- View predictions for upcoming games
-- Browse team Elo ratings
-- Track model performance metrics
+예측은 DB의 일정과 결과를 사용합니다. 일정이 없으면 수집 안내와 함께 종료 코드 1을 반환합니다. 완료된 경기는 일반 예측 실행에서 제외합니다.
 
-### Training Models
+각 예측은 해당 시즌을 초기 Elo부터 다시 계산합니다. 경기 날짜보다 앞선 완료 경기만 날짜·경기 ID 순서대로 반영하며, 동점 또는 점수가 없는 결과는 제외합니다. 같은 날 결과는 사용하지 않습니다. 이 방식은 재실행 시 Elo를 중복 갱신하지 않고 수정된 경기 결과도 반영합니다. 시즌 간 레이팅 이월은 현재 baseline에 적용하지 않습니다.
 
-```python
-from src.db.repository import DatabaseRepository
-from src.models.trainer import ModelTrainer
-import pandas as pd
+예측은 경기·모델별 한 건을 갱신 저장합니다. `home_win_prob_ml`은 기존 화면과의 호환 필드로 현재 Elo 확률과 동일합니다. 최근 성적·상대전적·휴식 피처는 함께 저장하지만 승률을 보정하지 않습니다. 휴식일은 경기 사이의 온전한 휴식 날짜 수이며 전날 경기했다면 0입니다.
 
-# Load training data (from database)
-db_repo = DatabaseRepository()
-# ... prepare features and labels ...
+과거 결과가 없으면 초기 레이팅 기반 확률을 저장하고 경고합니다. 이 확률은 팀별 실력을 학습한 결과가 아닙니다. DB에 기록된 경기 날짜를 기준으로 계산하며 경기 시각·시간대 기반 예측은 지원하지 않습니다.
 
-# Train model
-trainer = ModelTrainer(model_type="lightgbm", use_residual=True)
-metrics = trainer.train(X, y, p0=elo_probs)
-trainer.save()
+## Structure
 
-print(f"Test accuracy: {metrics['test_accuracy']:.3f}")
-print(f"Test log loss: {metrics['test_logloss']:.3f}")
-```
-
-### Updating Elo Ratings
-
-```python
-from src.db.repository import DatabaseRepository
-from src.elo.engine import EloEngine
-
-db_repo = DatabaseRepository()
-elo_engine = EloEngine(db_repo=db_repo)
-
-# Update after a game
-new_home_elo, new_away_elo = elo_engine.update_ratings(
-    home_team_id=1,
-    away_team_id=2,
-    home_score=110,
-    away_score=105,
-    season=2024,
-    game_id=12345,
-)
-```
+| 경로 | 역할 |
+|---|---|
+| `src/statpal/` | API 클라이언트·응답 파싱 |
+| `scripts/` | 일정·순위·선수·부상 수집과 검증 CLI |
+| `src/db/` | SQLAlchemy 모델·Repository·검증 |
+| `alembic/` | DB 스키마 마이그레이션 |
+| `src/elo/` | Elo 계산과 과거 경기 재생 |
+| `src/features/` | 경기 컨텍스트 피처 |
+| `src/predict/` | 오프라인 Elo 예측 CLI |
+| `src/eval/` | 평가 지표 함수 (평가 자동화는 미구현) |
+| `dashboard/` | Streamlit 조회 화면 |
+| `tests/` | 단위·DB 통합·CLI 테스트 |
 
 ## Configuration
 
-### Environment Variables (.env)
+활성 설정은 환경변수입니다: `STATPAL_ACCESS_KEY`, `STATPAL_BASE_URL`, `DATABASE_URL`, `ELO_INITIAL_RATING`, `ELO_K_FACTOR`. `configs/default.yaml`은 향후 모델 설정 참고 파일이며 현재 예측 CLI가 읽지 않습니다.
+
+## Data Validation
+
+The system includes comprehensive data validation to ensure data quality and integrity.
+
+### Automatic Validation (Post-Collection)
+
+Validation runs automatically after daily data collection:
 
 ```bash
-# StatPal API
-STATPAL_ACCESS_KEY=your_api_key_here
-STATPAL_BASE_URL=https://api.statpal.com
+# Collect with validation (default)
+python -m scripts.collect_daily --days 7
 
-# Database
-DATABASE_URL=sqlite:///./nba_predictor.db
+# Skip validation
+python -m scripts.collect_daily --days 7 --skip-validation
 
-# Elo Settings
-ELO_K_FACTOR=20
-ELO_INITIAL_RATING=1500
-
-# Features
-USE_INJURY_FEATURES=true
-USE_ROSTER_FEATURES=true
-USE_H2H_FEATURES=true
-USE_REST_FEATURES=true
-USE_ROLLING_FEATURES=true
-
-# Model
-MODEL_TYPE=lightgbm  # logistic, lightgbm, xgboost
-USE_RESIDUAL_CORRECTION=true
-
-# Logging
-LOG_LEVEL=INFO
+# Notify on validation issues
+python -m scripts.collect_daily --days 7 --notify-on-failure
 ```
 
-### YAML Configuration (configs/default.yaml)
+### Manual Validation
 
-See `configs/default.yaml` for detailed model hyperparameters and feature settings.
-
-## Development
-
-### Running Tests
+Run validation independently with the CLI tool:
 
 ```bash
-make test
-# or
-pytest
+# Validate last 7 days (default)
+python -m scripts.validate_data
+
+# Validate specific number of days
+python -m scripts.validate_data --days 14
+
+# Validate specific date range
+python -m scripts.validate_data --start-date 2025-11-01 --end-date 2025-11-15
+
+# Output results as JSON
+python -m scripts.validate_data --output-json
+
+# Send notification if issues found
+python -m scripts.validate_data --send-notification
 ```
 
-### Code Quality
+### Validation Checks
 
-```bash
-# Format code
-make format
+The validator performs 5 checks:
 
-# Run linting
-make lint
+1. **Duplicate Detection** (CRITICAL): Finds duplicate `game_id` entries
+2. **Missing Games** (WARNING): Identifies dates with unusual game counts
+3. **Score Completeness** (WARNING): Finds finished games with missing scores
+4. **FK Integrity** (CRITICAL): Validates team_id foreign key references
+5. **Date Coverage** (INFO): Reports date range coverage statistics
 
-# Type checking
-mypy src/
-```
-
-### Project Commands
-
-```bash
-make help              # Show all available commands
-make install           # Install dependencies
-make test              # Run tests
-make lint              # Run linting
-make format            # Format code
-make clean             # Clean cache files
-make run-predict       # Run prediction
-make run-dashboard     # Run dashboard
-```
-
-## API Structure
-
-### StatPal API Client
+### Programmatic Usage
 
 ```python
-from src.statpal import StatPalClient
+from src.db.validation import DataValidator
+from src.db.repository import DatabaseRepository
+from datetime import date
 
-client = StatPalClient()
+repo = DatabaseRepository()
+validator = DataValidator(repo=repo)
 
-# Get games
-games = client.get_games(date=datetime(2024, 1, 15))
+# Run all checks
+report = validator.validate_all(
+    start_date=date(2025, 11, 1),
+    end_date=date(2025, 11, 15)
+)
 
-# Get team roster
-players = client.get_team_roster(team_id=1)
+# Check results
+if report.has_critical_issues():
+    print("Critical issues found!")
+    for issue in report.issues:
+        print(f"  {issue.check_name}: {issue.message}")
 
-# Get injured players
-injured = client.get_injured_players(team_id=1)
+# Get JSON report
+print(report.to_dict())
 ```
 
-Features:
-- Automatic retry with exponential backoff
-- Response caching (configurable TTL)
-- Environment-based configuration
-
-### Database Repository
-
-```python
-from src.db import DatabaseRepository
-
-db = DatabaseRepository()
-
-# Teams
-team = db.get_team(team_id=1)
-all_teams = db.get_all_teams()
-
-# Games
-game = db.get_game(game_id=12345)
-team_games = db.get_team_games(team_id=1, season=2024)
-
-# Elo ratings
-latest_elo = db.get_latest_elo(team_id=1, season=2024)
-db.save_elo_rating(team_id=1, rating=1520.5, season=2024)
-
-# Predictions
-db.save_prediction(prediction_data)
-predictions = db.get_predictions_by_date(date)
-```
-
-## Model Types
-
-### Logistic Regression
-- Fast baseline model
-- Good for understanding feature importance
-- Less prone to overfitting
-
-### LightGBM (Default)
-- Gradient boosting decision trees
-- Fast training and inference
-- Handles non-linear relationships
-
-### XGBoost
-- Alternative gradient boosting
-- Robust performance
-- More hyperparameter control
-
-### Residual Mode
-
-When `use_residual=True`, models predict the **deviation from Elo P0**:
-- Target = Actual Outcome - Elo P0
-- Prediction = Elo P0 + ML Residual
-- Better calibration by anchoring to Elo baseline
-
-## Evaluation Metrics
-
-- **Accuracy**: Percentage of correct predictions
-- **Log Loss**: Probabilistic loss (lower is better)
-- **Brier Score**: Mean squared error of probabilities (lower is better)
-- **AUC-ROC**: Discriminative ability (higher is better)
-- **Calibration**: Do predicted probabilities match observed frequencies?
-
-## Module Entry Points
-
-All modules support `python -m` execution:
+## Tests
 
 ```bash
-# Prediction runner
-python -m src.predict
-
-# Custom training script (if created)
-python -m src.models.train
-
-# Evaluation script (if created)
-python -m src.eval
+pytest -q -m "not integration"
+# API 키를 준비한 경우에만 명시적으로 실행
+pytest -q -m integration
 ```
 
-## License
-
-MIT License - see LICENSE file
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make changes with tests
-4. Run `make test` and `make lint`
-5. Submit a pull request
-
-## Acknowledgments
-
-- StatPal API for NBA data
-- Elo rating system for chess adapted to basketball
-- LightGBM and XGBoost for gradient boosting implementations
+CI는 pytest를 실행하고 코드 변경 시 테스트 변경을 확인합니다. 대시보드의 모델 성능 탭은 아직 안내 화면이며 실측 성능을 표시하지 않습니다.

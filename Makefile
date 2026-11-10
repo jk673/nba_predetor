@@ -11,4 +11,16 @@ format:
 	. .venv/bin/activate && ruff format .
 
 test:
-	. .venv/bin/activate && pytest -q
+	. .venv/bin/activate && pytest -q -m "not integration"
+
+install:
+	.venv/bin/python -m pip install -e .
+
+install-dev:
+	.venv/bin/python -m pip install -e ".[dev]"
+
+run-predict:
+	.venv/bin/python -m src.predict
+
+run-dashboard:
+	.venv/bin/python -m streamlit run dashboard/app.py

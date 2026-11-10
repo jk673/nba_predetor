@@ -7,7 +7,9 @@ Includes core NBA schema per NBA11-13 prompt with legacy compatibility.
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -341,4 +343,28 @@ class RosterHistoryRecord(Base):
         Index("ix_roster_history_team_id", "team_id"),
         Index("ix_roster_history_season", "season"),
         Index("ix_roster_history_player_season", "player_id", "season"),
+    )
+
+
+class PredictionRecord(Base):
+    """Latest baseline prediction per external game ID and model version."""
+
+    __tablename__ = "predictions"
+
+    id = Column(Integer, primary_key=True)
+    game_id = Column(Integer, ForeignKey("games.game_id"), nullable=False)
+    model_type = Column(String(50), nullable=False)
+    home_win_prob_elo = Column(Float, nullable=False)
+    home_win_prob_ml = Column(Float, nullable=False)
+    home_team_elo = Column(Float, nullable=False)
+    away_team_elo = Column(Float, nullable=False)
+    features = Column(JSON, nullable=False, default=dict)
+    actual_home_win = Column(Boolean)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("game_id", "model_type", name="uq_predictions_game_model"),
+        CheckConstraint("home_win_prob_elo >= 0 AND home_win_prob_elo <= 1"),
+        CheckConstraint("home_win_prob_ml >= 0 AND home_win_prob_ml <= 1"),
     )

@@ -3,6 +3,7 @@ Head-to-head (H2H) matchup feature extraction.
 """
 
 import logging
+from datetime import date
 
 from ..db.repository import DatabaseRepository
 
@@ -31,6 +32,7 @@ class HeadToHeadExtractor:
         team_b_id: int,
         season: int,
         lookback_games: int = 10,
+        before_date: date | None = None,
     ) -> float:
         """
         Calculate head-to-head advantage for team A against team B.
@@ -46,7 +48,9 @@ class HeadToHeadExtractor:
         """
         try:
             # Get recent games between these teams
-            team_a_games = self.db_repo.get_team_games(team_a_id, season)
+            team_a_games = self.db_repo.get_team_games(
+                team_a_id, season, before_date=before_date or date.today()
+            )
 
             # Filter for H2H matchups
             h2h_games = [
@@ -88,7 +92,9 @@ class HeadToHeadExtractor:
             logger.error(f"Failed to calculate H2H advantage: {e}")
             return 0.0
 
-    def extract_features(self, home_team_id: int, away_team_id: int, season: int) -> dict:
+    def extract_features(
+        self, home_team_id: int, away_team_id: int, season: int, before_date: date | None = None
+    ) -> dict:
         """
         Extract H2H features for a matchup.
 
@@ -100,7 +106,9 @@ class HeadToHeadExtractor:
         Returns:
             Dictionary of H2H features
         """
-        h2h_advantage = self.calculate_h2h_advantage(home_team_id, away_team_id, season)
+        h2h_advantage = self.calculate_h2h_advantage(
+            home_team_id, away_team_id, season, before_date=before_date
+        )
 
         return {
             "h2h_advantage": h2h_advantage,  # Positive = home team historical advantage
