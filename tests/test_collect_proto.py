@@ -205,3 +205,73 @@ def test_main_without_loop_returns_2_when_blocked(monkeypatch, repo):
 def test_main_rejects_bad_until_time():
     with pytest.raises(SystemExit):
         collect_proto.main(["--loop", "--until", "25:99"])
+
+
+# --- review fixes -------------------------------------------------------------
+
+
+def test_run_loop_started_after_stop_time_still_collects(repo):
+    client = FakeClient([260133], {260133: load_fixture("round_post_revamp.json")})
+    late = datetime(2026, 11, 10, 22, 30, tzinfo=KST)
+    times = iter([late, late + timedelta(hours=23, minutes=35)])  # next day 22:05
+
+    cycles = run_loop(
+        client, repo, 900, time(22, 0), sleep_func=lambda s: None, now_func=lambda: next(times)
+    )
+
+    assert cycles == 1
+    assert len(repo.get_proto_lines(260133)) == 19
+
+
+class FlakyClient(FakeClient):
+    """Fails the first listing, then behaves."""
+
+    def __init__(self, *args, error, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.error = error
+
+    def list_open_rounds(self):
+        if self.error is not None:
+            error, self.error = self.error, None
+            raise error
+        return super().list_open_rounds()
+
+
+def test_run_loop_retries_unsettled_refresh_after_a_failed_first_cycle(repo):
+    payload = load_fixture("round_post_revamp.json")
+    collect_once(FakeClient([260133], {260133: payload}), repo, NOW)
+    client = FlakyClient([], {260133: settled(payload)}, error=BetmanBlockedError("reset"))
+    start = datetime(2026, 11, 12, 18, 0, tzinfo=KST)
+    times = iter([start, start + timedelta(minutes=15), start + timedelta(hours=5)])
+
+    cycles = run_loop(
+        client, repo, 900, time(22, 0), sleep_func=lambda s: None, now_func=lambda: next(times)
+    )
+
+    assert cycles == 2
+    assert client.calls == [(260133, False)]
+    assert all(line.result is not None for line in repo.get_proto_lines(260133))
+
+
+def test_run_loop_survives_unexpected_error(repo):
+    client = FlakyClient([], {}, error=RuntimeError("database is locked"))
+    times = iter([kst(21, 40), kst(21, 55), kst(22, 10)])
+
+    cycles = run_loop(
+        client, repo, 900, time(22, 0), sleep_func=lambda s: None, now_func=lambda: next(times)
+    )
+
+    assert cycles == 2
+
+
+def test_main_reports_skipped_rows(monkeypatch, repo, capsys):
+    payload = load_fixture("round_post_revamp.json")
+    keys = payload["compSchedules"]["keys"]
+    moneyline = next(r for r in payload["compSchedules"]["datas"] if r[keys.index("handi")] == 21)
+    moneyline[keys.index("homeId")] = "EAST"
+    client = FakeClient([260133], {260133: payload})
+    monkeypatch.setattr(collect_proto, "BetmanClient", lambda **kwargs: client)
+    monkeypatch.setattr(collect_proto, "DatabaseRepository", lambda: repo)
+
+    assert collect_proto.main([]) == 0
+    assert "unknown_team=1" in capsys.readouterr().out

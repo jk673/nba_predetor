@@ -1075,3 +1075,29 @@ class DatabaseRepository:
                 query = query.filter(ProtoLineRecord.tipoff_utc >= cutoff - max_age)
             rows = query.distinct().order_by(ProtoLineRecord.gm_ts).all()
             return [row[0] for row in rows]
+
+    def void_proto_line(self, gm_ts: int, match_seq: int) -> bool:
+        """Mark a stored line as void. Returns True if a line was changed."""
+        with self.get_session() as session:
+            record = (
+                session.query(ProtoLineRecord).filter_by(gm_ts=gm_ts, match_seq=match_seq).first()
+            )
+            if record is None or record.result == "void":
+                return False
+            record.result = "void"
+            session.commit()
+            return True
+
+    def void_missing_proto_lines(self, gm_ts: int, keep_seqs: set[int]) -> int:
+        """Mark as void every unsettled line of a round that is not in keep_seqs."""
+        with self.get_session() as session:
+            records = (
+                session.query(ProtoLineRecord)
+                .filter(ProtoLineRecord.gm_ts == gm_ts, ProtoLineRecord.result.is_(None))
+                .all()
+            )
+            missing = [record for record in records if record.match_seq not in keep_seqs]
+            for record in missing:
+                record.result = "void"
+            session.commit()
+            return len(missing)

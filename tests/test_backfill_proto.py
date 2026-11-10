@@ -213,3 +213,35 @@ def test_main_dry_run_returns_0(monkeypatch):
 def test_main_rejects_reversed_years():
     with pytest.raises(SystemExit):
         backfill_proto.main(["--year-from", "2026", "--year-to", "2025", "--dry-run"])
+
+
+# --- review fixes -------------------------------------------------------------
+
+
+def test_summary_reports_skipped_rows_and_rounds_per_year(repo):
+    payload = round_payload(250001)
+    keys = payload["compSchedules"]["keys"]
+    payload["compSchedules"]["datas"][0][keys.index("homeId")] = "EAST"
+    client = FakeClient({250001: payload, 250002: round_payload(250002)})
+    backfiller, _ = make_backfiller(client, repo)
+
+    stats = backfiller.run(2025, 2025, now=NOW)
+    summary = stats.summary()
+
+    assert stats.rounds_by_year == {2025: 2}
+    assert "2025: 2" in summary
+    assert "unknown_team=1" in summary
+
+
+def test_main_uses_the_shared_pace_file(monkeypatch):
+    seen = {}
+
+    def fake_client(**kwargs):
+        seen.update(kwargs)
+        return FakeClient({260001: round_payload(260001)})
+
+    monkeypatch.setattr(backfill_proto, "BetmanClient", fake_client)
+
+    backfill_proto.main(["--year-from", "2026", "--year-to", "2026", "--dry-run"])
+
+    assert seen["pace_file"] == backfill_proto.DEFAULT_PACE_FILE

@@ -184,7 +184,7 @@ def test_blocked_when_connection_fails_after_retries(tmp_path):
     with pytest.raises(BetmanBlockedError):
         make_client(session, tmp_path).get_round(250140, now=NOW)
 
-    assert session.calls == 3  # first try plus two retries
+    assert session.calls == 2  # first try plus one retry
     assert list(tmp_path.iterdir()) == []
 
 
@@ -244,3 +244,87 @@ def test_requests_are_paced(tmp_path):
 
 def test_default_interval_is_twenty_seconds():
     assert BetmanClient(cache_dir=None).rate_limiter.interval_seconds == 20.0
+
+
+# --- review fixes -------------------------------------------------------------
+
+
+def test_every_attempt_is_paced(tmp_path):
+    limiter = CountingLimiter()
+    session = FakeSession(error=requests.exceptions.ConnectionError("reset"))
+
+    with pytest.raises(BetmanBlockedError):
+        make_client(session, tmp_path, limiter=limiter).get_round(250140, now=NOW)
+
+    assert session.calls == 2  # first try plus one retry
+    assert limiter.waits == session.calls
+
+
+def test_corrupt_cache_file_is_replaced(tmp_path):
+    payload = round_payload(250140, NOW - timedelta(days=300))
+    (tmp_path / "250140.json.gz").write_bytes(b"not gzip at all")
+    session = FakeSession({250140: payload})
+
+    assert make_client(session, tmp_path).get_round(250140, now=NOW) == payload
+    assert session.calls == 1
+    assert json.loads(gzip.decompress((tmp_path / "250140.json.gz").read_bytes())) == payload
+
+
+def test_empty_response_that_is_not_the_missing_round_shape_is_not_cached(tmp_path):
+    odd = {
+        "gmTs": 240200,
+        "rsMsg": OK,
+        "currentLottery": {"gmTs": 240200},
+        "compSchedules": {"keys": ["matchSeq"], "datas": []},
+    }
+    client = make_client(FakeSession({240200: odd}), tmp_path)
+
+    client.get_round(240200, now=NOW)
+
+    assert not client.is_cached(240200)
+
+
+class FakeClock:
+    def __init__(self, start=1000.0):
+        self.now = start
+        self.sleeps = []
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def test_shared_pacer_spaces_requests_across_processes(tmp_path):
+    clock = FakeClock()
+    path = tmp_path / "pace" / ".last_request"
+    backfill = betman_client.SharedPacer(path, 20.0, time_func=clock.time, sleep_func=clock.sleep)
+    evening = betman_client.SharedPacer(path, 20.0, time_func=clock.time, sleep_func=clock.sleep)
+
+    backfill.wait()
+    clock.now += 5
+    evening.wait()
+    clock.now += 30
+    backfill.wait()
+
+    assert clock.sleeps == [15.0]
+
+
+def test_shared_pacer_ignores_unreadable_file(tmp_path):
+    clock = FakeClock()
+    path = tmp_path / ".last_request"
+    path.write_text("garbage", encoding="utf-8")
+
+    betman_client.SharedPacer(path, 20.0, time_func=clock.time, sleep_func=clock.sleep).wait()
+
+    assert clock.sleeps == []
+    assert float(path.read_text(encoding="utf-8")) == clock.now
+
+
+def test_client_with_pace_file_uses_shared_pacer(tmp_path):
+    client = BetmanClient(cache_dir=None, pace_file=tmp_path / ".last_request")
+
+    assert isinstance(client.rate_limiter, betman_client.SharedPacer)
+    assert client.rate_limiter.interval_seconds == 20.0

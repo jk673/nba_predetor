@@ -137,3 +137,84 @@ def test_parse_round_empty_payload():
     r = parse_round({"gmTs": 130020, "compSchedules": {"keys": [], "datas": []}})
     assert r.gm_ts == 130020
     assert (r.lines, r.changes, r.total_rows, r.sale_start_utc) == ([], [], 0, None)
+
+
+# --- review fixes -------------------------------------------------------------
+
+
+def add_row(payload: dict, base_seq: int, **columns) -> None:
+    """Append a copy of the row with matchSeq base_seq, with some columns changed."""
+    keys = payload["compSchedules"]["keys"]
+    seq_index = keys.index("matchSeq")
+    base = next(row for row in payload["compSchedules"]["datas"] if row[seq_index] == base_seq)
+    row = list(base)
+    for column, value in columns.items():
+        row[keys.index(column)] = value
+    payload["compSchedules"]["datas"].append(row)
+
+
+def test_post_revamp_code_zero_row_of_another_market_is_not_a_moneyline():
+    payload = load_fixture("round_post_revamp.json")
+    add_row(payload, 3601, matchSeq=9001, handi=0, betTypNm="승N패", drawAllot=3.1)
+
+    r = parse_round(payload)
+
+    assert len(r.lines) == 19
+    assert 9001 not in [line.match_seq for line in r.lines]
+
+
+def test_pre_revamp_three_way_row_is_not_a_moneyline():
+    payload = load_fixture("round_250140.json")
+    set_row(payload, match_seq=120, drawAllot=3.5)
+
+    assert 120 not in [line.match_seq for line in parse_round(payload).lines]
+
+
+def test_row_with_handicap_values_is_not_a_moneyline():
+    payload = load_fixture("round_250140.json")
+    set_row(payload, match_seq=120, winHandi=1.5, loseHandi=-1.5)
+
+    assert 120 not in [line.match_seq for line in parse_round(payload).lines]
+
+
+def test_duplicate_moneyline_rows_for_one_game_keep_one_and_count(caplog):
+    payload = load_fixture("round_250140.json")
+    add_row(payload, 120, matchSeq=9002, winAllot=1.5, loseAllot=2.4)
+
+    with caplog.at_level(logging.WARNING):
+        r = parse_round(payload)
+
+    bos = [line for line in r.lines if line.home_abbr == "bos"]
+    assert [line.match_seq for line in bos] == [120]
+    assert r.skipped["duplicate"] == 1
+    assert "9002" in caplog.text
+
+
+def test_zero_odds_row_is_reported_as_voided():
+    payload = load_fixture("round_250140.json")
+    set_row(payload, match_seq=128, winAllot=0.0, loseAllot=0.0, gameResult="4")
+
+    r = parse_round(payload)
+
+    assert r.voided_seqs == [128]
+    assert 128 not in [line.match_seq for line in r.lines]
+
+
+def test_row_without_times_is_skipped():
+    payload = load_fixture("round_250140.json")
+    set_row(payload, match_seq=132, gameDate=None)
+
+    r = parse_round(payload)
+
+    assert 132 not in [line.match_seq for line in r.lines]
+    assert r.skipped["no_time"] == 1
+
+
+def test_unknown_team_code_is_logged(caplog):
+    payload = load_fixture("round_250140.json")
+    set_row(payload, match_seq=132, homeId="EAST")
+
+    with caplog.at_level(logging.WARNING):
+        parse_round(payload)
+
+    assert "EAST" in caplog.text

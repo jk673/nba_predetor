@@ -25,13 +25,16 @@ class SeasonCoverage:
 
     season: int
     games: int  # completed games
-    lines: int  # Proto lines linked to a completed game
-    games_with_line: int
-    single_allowed: int  # lines that could be bought on their own
+    lines: int  # Proto lines linked to a completed game, void ones included
+    games_with_line: int  # completed games with a line that is not void
+    single_allowed: int  # non-void lines that could be bought on their own
     mean_overround: float | None  # mean of 1/home_odds + 1/away_odds; None without lines
     result_mismatches: int  # lines whose home/away result differs from the score
     overtime_games: int  # games with a line that went to overtime
     overtime_mismatches: int  # mismatching lines among those
+    score_mismatches: int = 0  # lines whose own score differs from the game's: a wrong link
+    void_lines: int = 0
+    unsettled_lines: int = 0  # lines still without a result although the game is finished
 
 
 def _score_winner(game: GameRecord) -> str | None:
@@ -59,7 +62,16 @@ def season_coverage(repo: DatabaseRepository) -> list[SeasonCoverage]:
 
     report = []
     for season in sorted(games_per_season):
-        pairs = lines_per_season.get(season, [])
+        all_pairs = lines_per_season.get(season, [])
+        pairs = [(line, game) for line, game in all_pairs if line.result != "void"]
+        score_mismatched = [
+            line
+            for line, game in pairs
+            if line.home_score is not None
+            and line.away_score is not None
+            and game.home_score is not None
+            and (line.home_score, line.away_score) != (game.home_score, game.away_score)
+        ]
         mismatched = [
             (line, game)
             for line, game in pairs
@@ -72,7 +84,7 @@ def season_coverage(repo: DatabaseRepository) -> list[SeasonCoverage]:
             SeasonCoverage(
                 season=season,
                 games=games_per_season[season],
-                lines=len(pairs),
+                lines=len(all_pairs),
                 games_with_line=len({game.game_id for _, game in pairs}),
                 single_allowed=sum(1 for line, _ in pairs if line.single_allowed),
                 mean_overround=sum(overround) / len(overround) if overround else None,
@@ -83,6 +95,9 @@ def season_coverage(repo: DatabaseRepository) -> list[SeasonCoverage]:
                 overtime_mismatches=sum(
                     1 for _, game in mismatched if game.status == OVERTIME_STATUS
                 ),
+                score_mismatches=len(score_mismatched),
+                void_lines=len(all_pairs) - len(pairs),
+                unsettled_lines=sum(1 for line, _ in pairs if line.result is None),
             )
         )
     return report

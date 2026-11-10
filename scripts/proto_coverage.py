@@ -28,6 +28,7 @@ def format_report(seasons: list[SeasonCoverage], unmatched: int) -> str:
     header = (
         f"{'season':<8}{'games':>7}{'with odds':>11}{'lines':>7}{'single':>8}"
         f"{'margin':>8}{'mismatch':>10}{'OT games':>10}{'OT mismatch':>13}"
+        f"{'score diff':>12}{'void':>6}{'no result':>11}"
     )
     rows = [header]
     for s in seasons:
@@ -35,6 +36,7 @@ def format_report(seasons: list[SeasonCoverage], unmatched: int) -> str:
         rows.append(
             f"{s.season:<8}{s.games:>7}{s.games_with_line:>11}{s.lines:>7}{s.single_allowed:>8}"
             f"{margin:>8}{s.result_mismatches:>10}{s.overtime_games:>10}{s.overtime_mismatches:>13}"
+            f"{s.score_mismatches:>12}{s.void_lines:>6}{s.unsettled_lines:>11}"
         )
     rows.append(f"Lines not linked to a game: {unmatched}")
     return "\n".join(rows)

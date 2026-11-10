@@ -249,3 +249,78 @@ def test_get_proto_lines_without_round_returns_all(repo):
     store_round(repo, make_round([make_line(1, gm_ts=250141)]))
 
     assert [line.gm_ts for line in repo.get_proto_lines()] == [250140, 250141]
+
+
+# --- review fixes -------------------------------------------------------------
+
+
+def make_round_ex(lines, changes=(), voided=(), skipped=None, total_rows=None):
+    return ProtoRound(
+        gm_ts=250140,
+        sale_start_utc=SALE_START,
+        sale_end_utc=None,
+        lines=list(lines),
+        changes=list(changes),
+        skipped=Counter(skipped or {}),
+        total_rows=len(lines) if total_rows is None else total_rows,
+        voided_seqs=list(voided),
+    )
+
+
+def test_line_cancelled_after_collection_becomes_void(repo):
+    store_round(repo, make_round_ex([make_line(1, result=None)]))
+
+    stats = store_round(repo, make_round_ex([], voided=[1], total_rows=5))
+
+    assert one(repo.get_proto_lines(250140), match_seq=1).result == "void"
+    assert stats.voided == 1
+
+
+def test_line_missing_from_refetched_round_becomes_void(repo):
+    lines = [
+        make_line(1, result=None),
+        make_line(2, home="gs", away="hou", result=None),
+        make_line(3, home="mia", away="mil", result="home"),
+    ]
+    store_round(repo, make_round_ex(lines))
+
+    store_round(repo, make_round_ex([lines[0]], total_rows=4))
+
+    stored = repo.get_proto_lines(250140)
+    assert one(stored, match_seq=1).result is None
+    assert one(stored, match_seq=2).result == "void"
+    assert one(stored, match_seq=3).result == "home"  # settled lines are left alone
+
+
+def test_empty_response_does_not_void_lines(repo):
+    store_round(repo, make_round_ex([make_line(1, result=None)]))
+
+    store_round(repo, make_round_ex([], total_rows=0))
+
+    assert one(repo.get_proto_lines(250140), match_seq=1).result is None
+
+
+def test_skipped_rows_are_carried_into_stats(repo):
+    stats = store_round(repo, make_round_ex([make_line(1)], skipped={"unknown_team": 2}))
+
+    assert stats.skipped["unknown_team"] == 2
+
+
+def test_consistent_change_chain_has_no_breaks(repo):
+    stats = store_round(repo, parse_round(load_fixture("round_250140.json")))
+
+    assert stats.chain_breaks == 0
+
+
+def test_broken_change_chain_is_counted(repo, caplog):
+    changes = [
+        OddsChange(1, datetime(2025, 11, 26, 8, 0, tzinfo=UTC), 1.73, 1.75, 1.68, 1.80),
+        # "before" does not continue from the previous "after": a change is missing
+        OddsChange(1, datetime(2025, 11, 26, 9, 0, tzinfo=UTC), 1.60, 1.90, 1.58, 1.94),
+    ]
+    line = make_line(1, home_odds=1.50, away_odds=2.10)  # nor does the last change match
+
+    stats = store_round(repo, make_round_ex([line], changes))
+
+    assert stats.chain_breaks == 2
+    assert "250140" in caplog.text

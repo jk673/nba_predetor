@@ -153,3 +153,49 @@ def test_script_prints_table_and_writes_json(repo, tmp_path, monkeypatch, capsys
     assert data["unmatched_lines"] == 1
     assert data["seasons"][0]["season"] == 2025
     assert data["seasons"][0]["games_with_line"] == 1
+
+
+# --- review fixes -------------------------------------------------------------
+
+
+def set_line_scores(repo, match_seq, home_score, away_score, gm_ts=250140):
+    repo.upsert_proto_line(
+        {"gm_ts": gm_ts, "match_seq": match_seq, "home_score": home_score, "away_score": away_score}
+    )
+
+
+def test_score_mismatch_reveals_a_wrong_game_link(repo):
+    add_game(repo, 1, "bos", "det", 120, 101)
+    add_line(repo, 120, 1, "bos", "det", 1.84, 1.65, "home")
+    set_line_scores(repo, 120, 117, 114)  # same winner, different game
+
+    c = one(season_coverage(repo), 2025)
+
+    assert (c.result_mismatches, c.score_mismatches) == (0, 1)
+
+
+def test_matching_scores_are_not_a_mismatch(repo):
+    add_game(repo, 1, "bos", "det", 117, 114)
+    add_line(repo, 120, 1, "bos", "det", 1.84, 1.65, "home")
+    set_line_scores(repo, 120, 117, 114)
+
+    assert one(season_coverage(repo), 2025).score_mismatches == 0
+
+
+def test_void_lines_are_counted_apart_and_left_out_of_margin(repo):
+    add_game(repo, 1, "bos", "det", 117, 114)
+    add_game(repo, 2, "cha", "ny", 101, 129)
+    add_line(repo, 120, 1, "bos", "det", 1.84, 1.65, "home")
+    add_line(repo, 124, 2, "cha", "ny", 9.0, 9.0, "void", single=True)
+
+    c = one(season_coverage(repo), 2025)
+
+    assert (c.lines, c.void_lines, c.single_allowed, c.games_with_line) == (2, 1, 0, 1)
+    assert c.mean_overround == pytest.approx(1 / 1.84 + 1 / 1.65)
+
+
+def test_lines_without_result_on_finished_games_are_counted(repo):
+    add_game(repo, 1, "bos", "det", 117, 114)
+    add_line(repo, 120, 1, "bos", "det", 1.84, 1.65, None)
+
+    assert one(season_coverage(repo), 2025).unsettled_lines == 1

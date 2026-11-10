@@ -23,6 +23,7 @@ import argparse
 import logging
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -30,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 from src.betman.client import (
     DEFAULT_INTERVAL_SECONDS,
+    DEFAULT_PACE_FILE,
     BetmanBlockedError,
     BetmanClient,
     has_rows,
@@ -74,6 +76,10 @@ class ProtoBackfillStats:
     unmatched: int = 0
     blocked: bool = False
     failed_rounds: list[int] = field(default_factory=list)
+    skipped: Counter = field(default_factory=Counter)  # rows left out, by reason
+    rounds_by_year: dict[int, int] = field(default_factory=dict)  # rounds that exist
+    voided: int = 0
+    chain_breaks: int = 0
 
     def summary(self) -> str:
         lines = [
@@ -83,6 +89,12 @@ class ProtoBackfillStats:
             f"Lines stored:     {self.lines}",
             f"  linked to a game:     {self.matched}",
             f"  not linked to a game: {self.unmatched}",
+            "Rows skipped: "
+            + (", ".join(f"{k}={v}" for k, v in sorted(self.skipped.items())) or "none"),
+            f"Lines marked void: {self.voided}",
+            f"Gaps in odds-change history: {self.chain_breaks}",
+            "Rounds found per year: "
+            + (", ".join(f"{y}: {n}" for y, n in sorted(self.rounds_by_year.items())) or "none"),
         ]
         if self.failed_rounds:
             lines.append("Failed rounds: " + ", ".join(str(r) for r in self.failed_rounds))
@@ -131,6 +143,7 @@ class ProtoBackfiller:
             parsed = parse_round(payload)
             if self.repo is None:
                 self.stats.lines += len(parsed.lines)
+                self.stats.skipped.update(parsed.skipped)
                 return
             stored = store_round(self.repo, parsed)
         except Exception as e:
@@ -141,6 +154,9 @@ class ProtoBackfiller:
         self.stats.lines += stored.lines
         self.stats.matched += stored.matched
         self.stats.unmatched += stored.unmatched
+        self.stats.skipped.update(stored.skipped)
+        self.stats.voided += stored.voided
+        self.stats.chain_breaks += stored.chain_breaks
 
     def _run_year(self, year: int, now: datetime | None) -> bool:
         """Walk one year's rounds. Returns False if the run was blocked."""
@@ -169,6 +185,7 @@ class ProtoBackfiller:
                 continue
             seen_round = True
             empty_in_a_row = 0
+            self.stats.rounds_by_year[year] = self.stats.rounds_by_year.get(year, 0) + 1
             self._process(gm_ts, payload)
 
     def run(self, year_from: int, year_to: int, now: datetime | None = None) -> ProtoBackfillStats:
@@ -204,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
-    client = BetmanClient(interval_seconds=args.interval)
+    client = BetmanClient(interval_seconds=args.interval, pace_file=DEFAULT_PACE_FILE)
     repo = None if args.dry_run else DatabaseRepository()
     logger.info(f"Proto backfill {args.year_to} -> {args.year_from} (dry_run={args.dry_run})")
     stats = ProtoBackfiller(client, repo).run(args.year_from, args.year_to, now=datetime.now(UTC))

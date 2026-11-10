@@ -15,6 +15,9 @@ import json
 import logging
 import os
 import tempfile
+import time
+import zlib
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -31,6 +34,9 @@ ROUND_LIST_URL = f"{BASE_URL}/buyPsblGame/inqCacheBuyAbleGameInfoList.do"
 ROUND_DETAIL_URL = f"{BASE_URL}/buyPsblGame/gameInfoInq.do"
 PROTO_GAME_ID = "G101"  # 프로토 승부식
 DEFAULT_CACHE_DIR = Path("data/raw/betman/rounds")
+# Time of the last request, shared by every script so that two of them running
+# at once (a backfill and the evening collection) still keep one common pace.
+DEFAULT_PACE_FILE = Path("data/raw/betman/.last_request")
 DEFAULT_INTERVAL_SECONDS = 20.0
 
 # A round is treated as final (no more result or odds updates) this long after its sale ends.
@@ -57,6 +63,52 @@ def has_rows(payload: dict[str, Any]) -> bool:
     return bool((payload.get("compSchedules") or {}).get("datas"))
 
 
+def is_missing_round(payload: dict[str, Any]) -> bool:
+    """True if the response has the shape Betman gives for a round number that does not exist."""
+    return payload.get("compSchedules") is None and payload.get("currentLottery") is None
+
+
+class SharedPacer:
+    """
+    Keeps a minimum interval between requests across processes.
+
+    The time of the last request is kept in a small file, so that separate
+    scripts running at the same time share one pace instead of each keeping
+    its own.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        interval_seconds: float,
+        time_func: Callable[[], float] | None = None,
+        sleep_func: Callable[[float], None] | None = None,
+    ):
+        self.path = Path(path)
+        self.interval_seconds = interval_seconds
+        self.time_func = time_func or time.time
+        self.sleep_func = sleep_func or time.sleep
+
+    def _last_request(self) -> float | None:
+        try:
+            return float(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def wait(self) -> float:
+        """Sleep until the interval since the last request (by anyone) has passed."""
+        waited = 0.0
+        last = self._last_request()
+        if last is not None:
+            elapsed = self.time_func() - last
+            if 0 <= elapsed < self.interval_seconds:
+                waited = self.interval_seconds - elapsed
+                self.sleep_func(waited)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(repr(self.time_func()), encoding="utf-8")
+        return waited
+
+
 class BetmanClient:
     """Fetches Proto round data from Betman."""
 
@@ -66,8 +118,9 @@ class BetmanClient:
         interval_seconds: float = DEFAULT_INTERVAL_SECONDS,
         timeout: float = 30.0,
         session: requests.Session | None = None,
-        rate_limiter: RateLimiter | None = None,
-        retry_delay: float = 5.0,
+        rate_limiter: RateLimiter | SharedPacer | None = None,
+        retry_delay: float = 0.0,
+        pace_file: Path | None = None,
     ):
         """
         Args:
@@ -76,12 +129,20 @@ class BetmanClient:
             timeout: Per-request timeout in seconds
             session: HTTP session (injectable for tests)
             rate_limiter: Custom rate limiter (injectable for tests)
-            retry_delay: Seconds before the first retry of a failed request
+            retry_delay: Extra seconds before the one retry of a failed request
+                (every attempt already waits for the request interval)
+            pace_file: File that shares the request pace with other processes;
+                None paces this process only
         """
         self.cache_dir = Path(cache_dir) if cache_dir is not None else None
         self.timeout = timeout
         self.session = session or requests.Session()
-        self.rate_limiter = rate_limiter or RateLimiter(interval_seconds=interval_seconds)
+        if rate_limiter is not None:
+            self.rate_limiter = rate_limiter
+        elif pace_file is not None:
+            self.rate_limiter = SharedPacer(pace_file, interval_seconds)
+        else:
+            self.rate_limiter = RateLimiter(interval_seconds=interval_seconds)
         self.retry_delay = retry_delay
 
     # --- cache -----------------------------------------------------------------
@@ -96,8 +157,14 @@ class BetmanClient:
         path = self._cache_path(gm_ts)
         return path is not None and path.exists()
 
-    def _read_cache(self, path: Path) -> dict[str, Any]:
-        return json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+    def _read_cache(self, path: Path) -> dict[str, Any] | None:
+        """Read a cached response; a damaged file is removed so the round is fetched again."""
+        try:
+            return json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+        except (OSError, EOFError, ValueError, zlib.error) as e:
+            logger.warning(f"Cache file {path} is damaged ({type(e).__name__}); fetching again")
+            path.unlink(missing_ok=True)
+            return None
 
     def _write_cache(self, path: Path, payload: dict[str, Any]) -> None:
         """Write through a temporary file so an interrupted run never leaves half a file."""
@@ -107,6 +174,8 @@ class BetmanClient:
         try:
             with os.fdopen(fd, "wb") as tmp:
                 tmp.write(data)
+                tmp.flush()
+                os.fsync(tmp.fileno())
             os.replace(tmp_name, path)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
@@ -117,8 +186,9 @@ class BetmanClient:
         """Whether the response can no longer change and is safe to cache."""
         if not has_rows(payload):
             # A missing round number of an earlier year stays missing; one of this
-            # year may simply not have been opened yet.
-            return round_year(gm_ts) < now.year
+            # year may simply not have been opened yet. Any other empty answer
+            # (maintenance, a soft block) is never cached.
+            return is_missing_round(payload) and round_year(gm_ts) < now.year
         sale_end = (payload.get("currentLottery") or {}).get("saleEndDate")
         if sale_end is None:
             return False
@@ -136,6 +206,8 @@ class BetmanClient:
         }
 
     def _post_once(self, url: str, body: dict[str, Any], referer: str) -> dict[str, Any]:
+        # Every attempt, retries included, waits for the request interval.
+        self.rate_limiter.wait()
         response = self.session.post(
             url, json=body, headers=self._headers(referer), timeout=self.timeout
         )
@@ -143,12 +215,11 @@ class BetmanClient:
         return response.json()
 
     def _post(self, url: str, body: dict[str, Any], referer: str) -> dict[str, Any]:
-        self.rate_limiter.wait()
         try:
             payload = retry_with_backoff(
                 self._post_once,
                 args=(url, body, referer),
-                max_retries=2,
+                max_retries=1,
                 initial_delay=self.retry_delay,
                 logger=logger,
             )
@@ -194,7 +265,9 @@ class BetmanClient:
         """
         path = self._cache_path(gm_ts)
         if use_cache and path is not None and path.exists():
-            return self._read_cache(path)
+            cached = self._read_cache(path)
+            if cached is not None:
+                return cached
 
         payload = self._post(
             ROUND_DETAIL_URL,

@@ -22,7 +22,12 @@ logger = logging.getLogger(__name__)
 NBA_LEAGUE_CODE = "BK002"
 
 # `handi` code of the win/loss market: 0 before the April 2026 revamp, 21 after it.
+# After the revamp code 0 belongs to other markets (e.g. 승N패), so a code alone is
+# not enough: see _is_moneyline.
 MONEYLINE_CODES: frozenset[int] = frozenset({0, 21})
+PRE_REVAMP_MONEYLINE_CODE = 0
+POST_REVAMP_MONEYLINE_CODE = 21
+MONEYLINE_NAME = "일반 승패"  # betTypNm of the win/loss market; empty before the revamp
 
 # gameResult codes of a win/loss line. Anything else that is set means the line was voided.
 RESULT_HOME = "0"
@@ -76,6 +81,8 @@ class ProtoRound:
     changes: list[OddsChange]
     skipped: Counter = field(default_factory=Counter)
     total_rows: int = 0
+    # match_seq of win/loss rows that are listed without odds: cancelled lines.
+    voided_seqs: list[int] = field(default_factory=list)
 
 
 def _from_epoch_ms(value: Any) -> datetime | None:
@@ -114,16 +121,47 @@ def _parse_scores(value: Any) -> tuple[int | None, int | None]:
         return None, None
 
 
-def _parse_line(gm_ts: int, row: dict[str, Any], skipped: Counter) -> ProtoLine | None:
+def _is_moneyline(row: dict[str, Any]) -> bool:
+    """
+    Whether a row is a plain two-way win/loss line.
+
+    The market code depends on the era: 21 after the April 2026 revamp, 0 before
+    it (when betTypNm was empty). Rows with a draw price or a handicap value are
+    other markets whatever their code.
+    """
+    name = row.get("betTypNm")
+    code = row.get("handi")
+    if name:
+        if name != MONEYLINE_NAME or code != POST_REVAMP_MONEYLINE_CODE:
+            return False
+    elif code not in MONEYLINE_CODES:
+        return False
+    return not row.get("drawAllot") and not row.get("winHandi") and not row.get("loseHandi")
+
+
+def _parse_line(
+    gm_ts: int, row: dict[str, Any], skipped: Counter, voided_seqs: list[int]
+) -> ProtoLine | None:
     home_abbr = resolve_team_abbr(row.get("homeId"))
     away_abbr = resolve_team_abbr(row.get("awayId"))
     if home_abbr is None or away_abbr is None:
+        logger.warning(
+            "Round %s match %s: unknown team code (%r vs %r); line skipped",
+            gm_ts,
+            row.get("matchSeq"),
+            row.get("homeId"),
+            row.get("awayId"),
+        )
         skipped["unknown_team"] += 1
         return None
     home_odds = float(row.get("winAllot") or 0.0)
     away_odds = float(row.get("loseAllot") or 0.0)
     if home_odds <= 0 or away_odds <= 0:
         skipped["no_odds"] += 1
+        voided_seqs.append(int(row["matchSeq"]))
+        return None
+    if row.get("gameDate") is None or row.get("endDate") is None:
+        skipped["no_time"] += 1
         return None
     home_score, away_score = _parse_scores(row.get("mchScore"))
     return ProtoLine(
@@ -181,7 +219,9 @@ def parse_round(payload: dict[str, Any]) -> ProtoRound:
     rows = [dict(zip(keys, row, strict=False)) for row in schedules.get("datas") or []]
 
     nba_rows = [row for row in rows if row.get("leagueCode") == NBA_LEAGUE_CODE]
-    moneyline_rows = [row for row in nba_rows if row.get("handi") in MONEYLINE_CODES]
+    moneyline_rows = sorted(
+        (row for row in nba_rows if _is_moneyline(row)), key=lambda row: row["matchSeq"]
+    )
     if nba_rows and not moneyline_rows:
         logger.warning(
             "Round %s has %d NBA rows but no moneyline rows (handi codes seen: %s)",
@@ -191,10 +231,25 @@ def parse_round(payload: dict[str, Any]) -> ProtoRound:
         )
 
     skipped: Counter = Counter()
-    lines = [
-        line for row in moneyline_rows if (line := _parse_line(gm_ts, row, skipped)) is not None
-    ]
-    lines.sort(key=lambda line: line.match_seq)
+    voided_seqs: list[int] = []
+    lines: list[ProtoLine] = []
+    seen_games: dict[tuple, int] = {}
+    for row in moneyline_rows:
+        line = _parse_line(gm_ts, row, skipped, voided_seqs)
+        if line is None:
+            continue
+        game_key = (line.home_abbr, line.away_abbr, line.tipoff_utc)
+        if game_key in seen_games:
+            logger.warning(
+                "Round %s: match %s is a second win/loss row for the game of match %s; skipped",
+                gm_ts,
+                line.match_seq,
+                seen_games[game_key],
+            )
+            skipped["duplicate"] += 1
+            continue
+        seen_games[game_key] = line.match_seq
+        lines.append(line)
 
     return ProtoRound(
         gm_ts=gm_ts,
@@ -204,4 +259,5 @@ def parse_round(payload: dict[str, Any]) -> ProtoRound:
         changes=_parse_changes(payload, {line.match_seq for line in lines}),
         skipped=skipped,
         total_rows=len(rows),
+        voided_seqs=voided_seqs,
     )

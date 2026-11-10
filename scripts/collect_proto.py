@@ -27,7 +27,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from src.betman.client import DEFAULT_INTERVAL_SECONDS, BetmanBlockedError, BetmanClient
+from src.betman.client import (
+    DEFAULT_INTERVAL_SECONDS,
+    DEFAULT_PACE_FILE,
+    BetmanBlockedError,
+    BetmanClient,
+)
 from src.betman.loader import StoreStats, store_round
 from src.betman.parser import parse_round
 from src.db.repository import DatabaseRepository
@@ -87,8 +92,10 @@ def run_loop(
     """
     Collect repeatedly until the Korean time of day reaches ``until``.
 
-    A cycle that fails because Betman is not answering is logged and skipped.
-    Rounds missing results are refreshed in the first cycle only.
+    At least one cycle always runs: when started after ``until``, the loop runs
+    until that time on the next day. A cycle that fails, whether because Betman
+    is not answering or for any other reason, is logged and the loop goes on.
+    Rounds missing results are refreshed once, in the first cycle that succeeds.
 
     Args:
         every_seconds: Pause between cycles
@@ -101,20 +108,37 @@ def run_loop(
     """
     sleep_func = sleep_func or time_module.sleep
     now_func = now_func or (lambda: datetime.now(UTC))
+    now = now_func()
+    stop = _next_stop(now, until)
     cycles = 0
-    while True:
-        now = now_func()
-        if until is not None and now.astimezone(KST).time() >= until:
-            return cycles
+    refreshed = False
+    while stop is None or now < stop:
         try:
-            stats = collect_once(client, repo, now, refresh_unsettled=cycles == 0)
+            stats = collect_once(client, repo, now, refresh_unsettled=not refreshed)
+            refreshed = True
             logger.info(
-                f"Cycle {cycles + 1}: {stats.lines} lines, {stats.snapshots_added} new snapshots"
+                f"Cycle {cycles + 1}: {stats.lines} lines, {stats.snapshots_added} new snapshots, "
+                f"rows skipped: {stats.skipped_text()}"
             )
         except BetmanBlockedError as e:
             logger.warning(f"Cycle {cycles + 1}: Betman is not answering ({e}); will try again")
+        except Exception as e:
+            logger.error(f"Cycle {cycles + 1} failed: {type(e).__name__}: {e}; will try again")
         cycles += 1
         sleep_func(every_seconds)
+        now = now_func()
+    return cycles
+
+
+def _next_stop(now: datetime, until: time | None) -> datetime | None:
+    """The next moment the Korean clock shows ``until``, strictly after ``now``."""
+    if until is None:
+        return None
+    local = now.astimezone(KST)
+    stop = local.replace(hour=until.hour, minute=until.minute, second=0, microsecond=0)
+    if stop <= local:
+        stop += timedelta(days=1)
+    return stop
 
 
 def _parse_time(value: str) -> time:
@@ -149,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
-    client = BetmanClient(interval_seconds=args.interval)
+    client = BetmanClient(interval_seconds=args.interval, pace_file=DEFAULT_PACE_FILE)
     repo = DatabaseRepository()
 
     if args.loop:
@@ -166,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         f"Lines stored: {stats.lines} (linked to a game: {stats.matched}, "
         f"not linked: {stats.unmatched}); new odds snapshots: {stats.snapshots_added}"
     )
+    print(f"Rows skipped: {stats.skipped_text()}; lines marked void: {stats.voided}")
     return EXIT_OK
 
 
