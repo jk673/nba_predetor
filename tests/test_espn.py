@@ -11,7 +11,7 @@ import pytest
 import requests
 
 from scripts import backfill_espn
-from scripts.backfill_espn import ESPNBackfiller
+from scripts.backfill_espn import DEFAULT_START_DATE, ESPNBackfiller, resolve_date_range
 from src.db.repository import DatabaseRepository
 from src.espn.client import (
     ESPNClient,
@@ -336,3 +336,42 @@ def test_main_dry_run_returns_zero(monkeypatch, capsys):
 
     assert code == 0
     assert "Games inserted: 3" in capsys.readouterr().out
+
+
+# ===== Date range selection =====
+
+TODAY = date(2026, 11, 10)
+
+
+def test_date_range_defaults_to_season_start_through_today():
+    assert resolve_date_range(TODAY) == (DEFAULT_START_DATE, TODAY)
+
+
+def test_date_range_window_around_today():
+    assert resolve_date_range(TODAY, days=7, days_ahead=7) == (
+        date(2026, 11, 3),
+        date(2026, 11, 17),
+    )
+
+
+def test_date_range_explicit_dates_win_over_window():
+    assert resolve_date_range(
+        TODAY, start_date=date(2026, 1, 1), end_date=date(2026, 1, 5), days=7, days_ahead=7
+    ) == (date(2026, 1, 1), date(2026, 1, 5))
+
+
+@pytest.mark.parametrize("kwargs", [{"days": -1}, {"days_ahead": -1}])
+def test_date_range_rejects_negative_window(kwargs):
+    with pytest.raises(ValueError):
+        resolve_date_range(TODAY, **kwargs)
+
+
+def test_main_window_requests_days_around_today(monkeypatch):
+    session = FakeSession()
+    monkeypatch.setattr(backfill_espn, "ESPNClient", lambda **kwargs: make_client(session))
+    monkeypatch.setattr(backfill_espn, "eastern_today", lambda: TODAY)
+
+    code = backfill_espn.main(["--days", "1", "--days-ahead", "1", "--dry-run", "--no-cache"])
+
+    assert code == 0
+    assert session.calls == ["20261109", "20261110", "20261111"]
