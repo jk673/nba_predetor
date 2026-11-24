@@ -246,3 +246,14 @@ def test_lines_get_probabilities_when_game_ids_are_stored_as_text(text_id_repo, 
 
     assert report["skipped"] == {}
     assert report["summary"]["single"]["overall"]["slips"] == 1
+
+
+@pytest.mark.parametrize("extra, expected_k", [([], 11.0), (["--k-factor", "28"], 28.0)])
+def test_report_uses_explicit_factor_before_environment(
+    repo, tmp_path, monkeypatch, extra, expected_k
+):
+    monkeypatch.setenv("ELO_K_FACTOR", "11")
+    add_game_with_line(repo, 1, date(2023, 11, 15), 2023)
+    code, report = run(repo, tmp_path, *extra)
+    assert code == 0
+    assert report["elo_params"]["k_factor"] == expected_k

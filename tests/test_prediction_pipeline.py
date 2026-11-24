@@ -94,14 +94,47 @@ def test_prediction_rejects_unknown_game(schedule):
         repo.save_prediction({"game_id": 999, "model_type": "elo_v1"})
 
 
-def test_dashboard_renders_saved_predictions(schedule, monkeypatch):
+def test_dashboard_renders_saved_predictions(schedule, monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
 
-    repo, _, _, url = schedule
+    from scripts import eval_elo, eval_profit
+
+    repo, home, away, url = schedule
     monkeypatch.setenv("DATABASE_URL", url)
-    TomorrowPredictor(repo).run(date(2026, 1, 19))
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py")).run()
+    monkeypatch.chdir(tmp_path)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py"))
+    app.run()
+    app.date_input[0].set_value(date(2026, 1, 21)).run()
+    assert any("No games stored" in item.value for item in app.info)
+    assert any("No report saved" in item.value for item in app.info)
+
+    for gm_ts in (10, 11):
+        repo.upsert_proto_line(
+            dict(
+                gm_ts=gm_ts,
+                match_seq=1,
+                game_id=102,
+                tipoff_utc=datetime(2026, 1, 20, 1),
+                sale_end_utc=datetime(2026, 1, 20),
+                home_team_id=home.id,
+                away_team_id=away.id,
+                home_odds=2.5,
+                away_odds=1.4,
+            )
+        )
     app.date_input[0].set_value(date(2026, 1, 19)).run()
+    assert any("Predictions pending" in item.value for item in app.info)
+    assert any(
+        "1 with linked Proto odds · 0 with saved predictions" in item.value for item in app.markdown
+    )
+
+    TomorrowPredictor(repo).run(date(2026, 1, 19))
+    assert eval_elo.main(["--seasons", "2025"], repo=repo) == 0
+    assert eval_profit.main(["--seasons", "2023"], repo=repo) == 0
+    app.run()
+    assert any("1 with saved predictions" in item.value for item in app.markdown)
+    assert any(item.label == "Accuracy" for item in app.metric)
+    assert any("Returned / staked" in table.value.columns for table in app.dataframe)
     assert not app.exception
     assert len(app.dataframe) >= 1
     assert app.dataframe[0].value.iloc[0]["Model"] == "elo_v1"

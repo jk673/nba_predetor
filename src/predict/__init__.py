@@ -66,7 +66,8 @@ class TomorrowPredictor:
         if not games:
             raise ValueError(
                 f"No stored games for {target_date}. Collect the season schedule first: "
-                "python -m scripts.backfill_schedule"
+                f"python -m scripts.backfill_espn --start-date {target_date:%Y-%m-%d} "
+                f"--end-date {target_date:%Y-%m-%d}"
             )
         results = []
         for game in games:

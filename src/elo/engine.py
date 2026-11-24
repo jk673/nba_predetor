@@ -35,7 +35,7 @@ class EloEngine:
         self,
         db_repo: DatabaseRepository | None = None,
         initial_rating: float = 1500.0,
-        k_factor: float = 20.0,
+        k_factor: float | None = None,
         home_advantage: float = 100.0,
         use_mov: bool = True,
     ):
@@ -52,7 +52,7 @@ class EloEngine:
         self.db_repo = db_repo or DatabaseRepository()
 
         self.initial_rating = float(os.getenv("ELO_INITIAL_RATING", initial_rating))
-        self.k_factor = float(os.getenv("ELO_K_FACTOR", k_factor))
+        self.k_factor = float(os.getenv("ELO_K_FACTOR", "20")) if k_factor is None else k_factor
         self.home_advantage = home_advantage
         self.use_mov = use_mov
 

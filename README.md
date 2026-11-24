@@ -2,7 +2,7 @@
 
 NBA 경기 데이터를 수집하고, 과거 경기 결과로 계산한 Elo 승률을 저장·조회하는 Python 프로젝트입니다.
 
-현재 실행 가능한 예측 모델은 **Elo baseline (`elo_v1`)**입니다. ML 학습·보정 모델과 자동 백테스트는 아직 구현되지 않았습니다. 부상·로스터 데이터는 수집할 수 있지만 현재 승률에는 반영하지 않습니다.
+현재 실행 가능한 예측 모델은 **Elo baseline (`elo_v1`)**입니다. 저장된 경기로 날짜별 예측 정확도를 평가하고, 프로토 배당으로 과거 수익을 검증할 수 있습니다. 부상·로스터 데이터는 수집할 수 있지만 현재 승률에는 반영하지 않습니다.
 
 ## Development workflow
 
@@ -16,10 +16,10 @@ Python 3.12를 권장합니다.
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env
+cp -n .env.example .env
 ```
 
-`.env`의 `STATPAL_ACCESS_KEY`와 `DATABASE_URL`을 설정하세요. API 키는 수집할 때 필요하며 저장된 데이터로 예측할 때는 필요하지 않습니다.
+`.env`의 `DATABASE_URL`은 기본적으로 로컬 SQLite 파일을 가리킵니다. ESPN 일정·결과 수집과 오프라인 평가는 API 키 없이 실행할 수 있습니다. `STATPAL_ACCESS_KEY`는 기존 StatPal 수집기에만 쓰입니다.
 
 ## Run
 
@@ -27,25 +27,34 @@ cp .env.example .env
 # 스키마 적용 (기존 Alembic 관리 DB 또는 새 DB)
 python -m scripts.db.migrate upgrade
 
-# 시즌 일정·결과 수집: 실제 API를 호출합니다.
-python -m scripts.backfill_schedule
+# ESPN에서 시즌 경기 결과와 앞으로 7일 일정을 수집합니다 (네트워크 사용).
+python -m scripts.backfill_espn --days-ahead 7
 
-# 최근 결과 갱신 및 검증
-python -m scripts.collect_daily --days 7
+# 이후 일상 갱신은 최근 7일과 앞으로 7일만 요청합니다.
+python -m scripts.backfill_espn --days 7 --days-ahead 7
 
 # 저장된 내일 경기 예측
 python -m src.predict
 # 특정 날짜: python -m src.predict --date YYYY-MM-DD
 
-# 저장된 예측 조회
-streamlit run dashboard/app.py
+# 개발용 2023-24 시즌 데이터를 받아 같은 시즌의 Elo 정확도를 평가합니다.
+python -m scripts.backfill_espn --start-date 2023-10-01 --end-date 2024-06-30
+python -m scripts.eval_elo --seasons 2023
 
-# 프로토 승부식 NBA 승패 배당 (docs/data_sources/betman.md)
+# 저장된 예측, 데이터 갱신 시각과 최근 평가 보고서를 조회합니다.
+streamlit run dashboard/app.py
+```
+
+프로토 배당이 필요한 작업은 별도로 실행합니다. 기존 데이터가 있으면 마지막 두 명령만으로 점검과 수익 검증을 실행할 수 있습니다. [프로토 수집 안내](docs/data_sources/betman.md)
+
+```bash
 python -m scripts.backfill_proto --year-from 2014   # 과거 회차: 여러 시간 걸리며, 중단 후 다시 실행하면 이어서 받습니다.
 make evening                                        # 오늘 회차 배당을 22:00(KST)까지 15분마다 저장
 python -m scripts.proto_coverage                    # 시즌별로 배당이 모인 정도와 결과 일치 여부
 python -m scripts.eval_profit                       # 과거 배당으로 걸었다면 얼마를 벌거나 잃었을지 (판정용 시즌 제외)
 ```
+
+과거 수익 검증에는 배당과 같은 기간의 경기 결과가 필요합니다. 새 DB에서 기존 기준값을 재현하려면 ESPN 수집 시 `--start-date 2013-10-01`을 지정해 2013-14 시즌부터 채우세요. [검증 조건과 기준값](docs/evaluation/profit_validation.md)
 
 예측은 DB의 일정과 결과를 사용합니다. 일정이 없으면 수집 안내와 함께 종료 코드 1을 반환합니다. 완료된 경기는 일반 예측 실행에서 제외합니다.
 
@@ -59,7 +68,8 @@ python -m scripts.eval_profit                       # 과거 배당으로 걸었
 
 | 경로 | 역할 |
 |---|---|
-| `src/statpal/` | API 클라이언트·응답 파싱 |
+| `src/espn/` | 경기 일정·결과 수집 |
+| `src/statpal/` | 기존 StatPal 수집기 |
 | `scripts/` | 일정·순위·선수·부상 수집과 검증 CLI |
 | `src/db/` | SQLAlchemy 모델·Repository·검증 |
 | `alembic/` | DB 스키마 마이그레이션 |
@@ -67,7 +77,8 @@ python -m scripts.eval_profit                       # 과거 배당으로 걸었
 | `src/elo/` | Elo 계산과 과거 경기 재생 |
 | `src/features/` | 경기 컨텍스트 피처 |
 | `src/predict/` | 오프라인 Elo 예측 CLI |
-| `src/eval/` | 평가 지표 함수 (평가 자동화는 미구현) |
+| `src/eval/` | 날짜별 Elo 백테스트와 정확도 지표 |
+| `src/betting/` | 구매 시각의 배당과 확률로 과거 수익 검증 |
 | `dashboard/` | Streamlit 조회 화면 |
 | `tests/` | 단위·DB 통합·CLI 테스트 |
 
@@ -81,7 +92,7 @@ The system includes comprehensive data validation to ensure data quality and int
 
 ### Automatic Validation (Post-Collection)
 
-Validation runs automatically after daily data collection:
+The legacy StatPal collector runs validation after collection. For ESPN data, use the standalone validation command below.
 
 ```bash
 # Collect with validation (default)
@@ -159,4 +170,4 @@ pytest -q -m "not integration"
 pytest -q -m integration
 ```
 
-CI는 pytest를 실행하고 코드 변경 시 테스트 변경을 확인합니다. 대시보드의 모델 성능 탭은 아직 안내 화면이며 실측 성능을 표시하지 않습니다.
+CI는 pytest를 실행하고 코드 변경 시 테스트 변경을 확인합니다. 대시보드는 실행 디렉터리의 `runs/`에서 최신 Elo 정확도 보고서와 프로토 수익 보고서를 각각 읽습니다.

@@ -5,7 +5,7 @@ import os
 from datetime import UTC, date, datetime, timedelta
 
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, desc
+from sqlalchemy import create_engine, desc, func
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.teams import get_team_name, resolve_team_abbr
@@ -957,6 +957,30 @@ class DatabaseRepository:
     def get_predictions_by_game(self, game_id: int) -> list[PredictionRecord]:
         with self.get_session() as session:
             return session.query(PredictionRecord).filter_by(game_id=game_id).all()
+
+    def get_collection_status(self, day: date) -> dict:
+        """Last stored row updates (UTC) and odds coverage for the selected game date."""
+        with self.get_session() as session:
+            last_game, schedule_end = session.query(
+                func.max(GameRecord.updated_at), func.max(GameRecord.date)
+            ).one()
+            last_odds, last_tipoff = session.query(
+                func.max(ProtoLineRecord.updated_at), func.max(ProtoLineRecord.tipoff_utc)
+            ).one()
+            priced_games = (
+                session.query(ProtoLineRecord.game_id)
+                .join(GameRecord, GameRecord.game_id == ProtoLineRecord.game_id)
+                .filter(GameRecord.date == day)
+                .distinct()
+                .count()
+            )
+            return dict(
+                last_game=last_game,
+                schedule_end=schedule_end,
+                last_odds=last_odds,
+                last_tipoff=last_tipoff,
+                priced_games=priced_games,
+            )
 
     def get_predictions_by_date(self, prediction_date: date | datetime) -> list[PredictionRecord]:
         day = prediction_date.date() if isinstance(prediction_date, datetime) else prediction_date

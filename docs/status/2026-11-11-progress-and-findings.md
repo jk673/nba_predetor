@@ -157,7 +157,7 @@ PYTHONPATH=. $PY notebooks/exploration/overseas_odds_upper_bound.py  # 알게 �
 - **자료를 공개하지 않는다.** 배트맨 배당 원본(약관 제13조 ⑧항 7호)과 sportsbookreviewsonline 자료(복제 금지)는 로컬 분석에만 쓴다. `data/`와 `runs/`는 git에 올라가지 않는다. `tests/fixtures/betman/`은 저장소를 공개로 바꿀 때 지운다.
 - **배트맨 요청은 20초에 한 번 이하**, 로그인 없이.
 - 실제 데이터베이스의 `games.game_id`는 글자로 저장돼 있고 `proto_lines.game_id`는 숫자다. SQL 연결은 되지만 파이썬에서 비교할 때는 `int()`로 맞춘다.
-- `.env`의 `ELO_K_FACTOR=20` 때문에 `eval_profit`의 `--k-factor`가 무시된다.
+- 11월 11일 실행 당시 환경 변수가 `--k-factor`를 덮어썼다. 11월 24일에 우선순위를 수정하고 기본 설정 결과를 재현했다.
 - 수익 검증의 한계(무효 줄, 공휴일, 조합의 흔들림 범위)는 `docs/evaluation/profit_validation.md`의 "한계"에 있다.
 
 ## 관련 문서

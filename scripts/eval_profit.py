@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None, repo: DatabaseRepository | None = None) 
     parser.add_argument(
         "--final", action="store_true", help="Include the held-out seasons (final judgement only)"
     )
-    parser.add_argument("--k-factor", type=float, default=20.0)
+    parser.add_argument("--k-factor", type=float, help="Override ELO_K_FACTOR (default 20)")
     parser.add_argument("--home-advantage", type=float, default=100.0)
     parser.add_argument("--runs-dir", type=Path, default=Path("runs"))
     args = parser.parse_args(argv)

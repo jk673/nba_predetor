@@ -4,11 +4,11 @@
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env
-# .env에 API 키 설정
+cp -n .env.example .env
 python -m scripts.db.migrate upgrade
-python -m scripts.backfill_schedule
-python -m scripts.collect_daily --days 7
+python -m scripts.backfill_espn --days-ahead 7  # ESPN에서 일정·결과 수집
+python -m scripts.backfill_espn --start-date 2023-10-01 --end-date 2024-06-30
+python -m scripts.eval_elo --seasons 2023
 python -m src.predict
 streamlit run dashboard/app.py
 ```

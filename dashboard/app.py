@@ -5,6 +5,7 @@ Run with: streamlit run dashboard/app.py
 or: make run-dashboard
 """
 
+import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -16,6 +17,7 @@ import streamlit as st
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from scripts.eval_profit import HOLDOUT_SEASONS
 from src.db.repository import DatabaseRepository
 from src.elo.engine import EloEngine
 
@@ -32,6 +34,64 @@ def get_components():
     db_repo = DatabaseRepository()
     elo_engine = EloEngine(db_repo=db_repo)
     return db_repo, elo_engine
+
+
+def show_performance():
+    """Display saved reports from the offline evaluation commands."""
+    runs = Path("runs")
+    for title, pattern, command in (
+        ("Elo prediction accuracy", "*_elo_v1/metrics.json", "eval_elo"),
+        ("Elo return against Proto odds", "*_profit_elo_v1/report.json", "eval_profit"),
+    ):
+        st.subheader(title)
+        path = max(runs.glob(pattern), default=None)
+        if path is None:
+            st.info(f"No report saved. Run `python -m scripts.{command}`.")
+            continue
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            st.caption(f"Saved run · {path.parent.name}")
+            if command == "eval_elo":
+                overall = report["overall"]
+                st.caption(
+                    f"{report['first_date']} to {report['last_date']} · "
+                    f"{int(overall['n_samples']):,} games"
+                )
+                cols = st.columns(4)
+                cols[0].metric("Accuracy", f"{overall['accuracy']:.1%}")
+                cols[1].metric("Log loss", f"{overall['log_loss']:.4f}")
+                cols[2].metric("Brier score", f"{overall['brier_score']:.4f}")
+                cols[3].metric("AUC-ROC", f"{overall['auc_roc']:.3f}")
+            else:
+                seasons = report["seasons"]
+                summary = report["summary"]
+                scope = "Development seasons"
+                if report["holdout_included"]:
+                    seasons = [year for year in seasons if year in HOLDOUT_SEASONS]
+                    summary = report["holdout"]
+                    scope = "Final hold-out seasons"
+                st.caption(
+                    f"{scope} · season start years {', '.join(map(str, seasons))} · "
+                    f"{report['odds_mode']} odds · threshold {report['threshold']}"
+                )
+                rows = []
+                for key, name in (
+                    ("single", "Single"),
+                    ("combo2", "2 games"),
+                    ("combo3", "3 games"),
+                ):
+                    result = summary[key]["overall"]
+                    roi = result["roi"]
+                    rows.append(
+                        {
+                            "Selection": name,
+                            "Slips": result["slips"],
+                            "Returned / staked": f"{roi:.1%}" if roi is not None else "—",
+                        }
+                    )
+                st.dataframe(pd.DataFrame(rows), hide_index=True)
+        except (OSError, ValueError, KeyError, TypeError):
+            st.warning(f"Could not read {path}. Recreate it with `python -m scripts.{command}`.")
 
 
 def main():
@@ -56,11 +116,29 @@ def main():
     with tab1:
         st.header(f"Predictions for {prediction_date.strftime('%B %d, %Y')}")
 
-        # Get predictions for the date
-        predictions = db_repo.get_predictions_by_date(
-            datetime.combine(prediction_date, datetime.min.time())
-        )
+        games = db_repo.get_games_by_date(prediction_date)
+        status = db_repo.get_collection_status(prediction_date)
+        for label, key in (
+            ("Game rows last updated", "last_game"),
+            ("Proto lines last updated", "last_odds"),
+        ):
+            timestamp = status[key]
+            st.caption(
+                f"{label} · {timestamp:%Y-%m-%d %H:%M} UTC" if timestamp else f"{label} · No data"
+            )
 
+        if status["schedule_end"]:
+            st.caption(f"Last stored game date · {status['schedule_end']} (US Eastern)")
+        if status["last_tipoff"]:
+            st.caption(f"Last Proto game tip-off · {status['last_tipoff']:%Y-%m-%d %H:%M} UTC")
+
+        # Get predictions for the date
+        predictions = db_repo.get_predictions_by_date(prediction_date)
+
+        st.write(
+            f"{len(games)} games stored · {status['priced_games']} with linked Proto odds · "
+            f"{len({p.game_id for p in predictions})} with saved predictions"
+        )
         if predictions:
             # Display predictions in a table
             pred_data = []
@@ -83,14 +161,12 @@ def main():
 
             df = pd.DataFrame(pred_data)
             st.dataframe(df, use_container_width=True)
+        elif not games:
+            st.info("No games stored for this date.")
+        elif any(game.status == "Scheduled" for game in games):
+            st.info(f"Predictions pending. Run `python -m src.predict --date {prediction_date}`.")
         else:
-            st.info(
-                f"No predictions available for {prediction_date}. Run the prediction pipeline first."
-            )
-
-            st.caption(
-                "Collect schedules with python -m scripts.backfill_schedule, then run python -m src.predict."
-            )
+            st.info("No saved predictions. There are no scheduled games awaiting prediction.")
 
     with tab2:
         st.header("Current Team Elo Ratings")
@@ -124,25 +200,7 @@ def main():
             st.info("No team data available. Teams will be populated when fetching games.")
 
     with tab3:
-        st.header("Model Performance Metrics")
-
-        # Get all predictions with outcomes
-        # This would require filtering for completed games
-        st.info(
-            "Model performance tracking will be displayed here once games are completed and outcomes recorded."
-        )
-
-        # Placeholder for metrics
-        col1, col2, col3, col4 = st.columns(4)
-
-        with col1:
-            st.metric("Accuracy", "N/A", help="Percentage of correct predictions")
-        with col2:
-            st.metric("Log Loss", "N/A", help="Lower is better")
-        with col3:
-            st.metric("Brier Score", "N/A", help="Lower is better")
-        with col4:
-            st.metric("AUC-ROC", "N/A", help="Higher is better")
+        show_performance()
 
     # Footer
     st.sidebar.markdown("---")
