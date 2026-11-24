@@ -47,6 +47,8 @@ target-version = ["py312"]
 
 [tool.ruff]
 line-length = 100
+# One-off exploratory analysis scripts; not production code.
+extend-exclude = ["notebooks/exploration"]
 target-version = "py312"
 
 [tool.ruff.lint]

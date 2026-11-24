@@ -457,7 +457,7 @@ class ProtoBackfiller:
 def main(argv: list[str] | None = None) -> int     # 0 완료, 1 오류, 2 차단되어 중단
 ```
 
-CLI: `python -m scripts.backfill_proto [--year-from 2018] [--year-to <올해>] [--interval 20] [--dry-run]`
+CLI: `python -m scripts.backfill_proto [--year-from 2014] [--year-to <올해>] [--interval 20] [--dry-run]`
 
 - [ ] **Step 1: 실패하는 테스트를 쓴다**
 
@@ -499,12 +499,12 @@ git commit -m "feat: add resumable Proto round backfill"
 
 - [ ] **Step 5: 과거 시즌 경기 결과를 받는다 (실행 전 소유자에게 알린다. 30분 안팎)**
 
-Run: `python -m scripts.backfill_espn --start-date 2018-10-01 --end-date 2025-09-30`
-Expected: `Days requested: 2557 (failed: 0)`, `Games failed: 0`. 이어서 `python -m scripts.validate_data`로 중복과 누락을 점검한다.
+Run: `python -m scripts.backfill_espn --start-date 2014-10-01 --end-date 2025-09-30`
+Expected: `Days requested: 4018 (failed: 0)`, `Games failed: 0`. 이어서 `python -m scripts.validate_data`로 중복과 누락을 점검한다.
 
 - [ ] **Step 6: 과거 회차를 받는다 (소유자의 약관 확인 후. 약 7시간, 저녁 이틀)**
 
-Run: `python -m scripts.backfill_proto --year-from 2018`
+Run: `python -m scripts.backfill_proto --year-from 2014`
 Expected: 종료 코드 0과 요약. 종료 코드 2면 차단된 것이므로 다음 날 같은 명령을 다시 실행한다. 20초 간격에서도 차단이 반복되면 `--interval 40`으로 올린다.
 
 ---

@@ -39,6 +39,12 @@ python -m src.predict
 
 # 저장된 예측 조회
 streamlit run dashboard/app.py
+
+# 프로토 승부식 NBA 승패 배당 (docs/data_sources/betman.md)
+python -m scripts.backfill_proto --year-from 2014   # 과거 회차: 여러 시간 걸리며, 중단 후 다시 실행하면 이어서 받습니다.
+make evening                                        # 오늘 회차 배당을 22:00(KST)까지 15분마다 저장
+python -m scripts.proto_coverage                    # 시즌별로 배당이 모인 정도와 결과 일치 여부
+python -m scripts.eval_profit                       # 과거 배당으로 걸었다면 얼마를 벌거나 잃었을지 (판정용 시즌 제외)
 ```
 
 예측은 DB의 일정과 결과를 사용합니다. 일정이 없으면 수집 안내와 함께 종료 코드 1을 반환합니다. 완료된 경기는 일반 예측 실행에서 제외합니다.
@@ -57,6 +63,7 @@ streamlit run dashboard/app.py
 | `scripts/` | 일정·순위·선수·부상 수집과 검증 CLI |
 | `src/db/` | SQLAlchemy 모델·Repository·검증 |
 | `alembic/` | DB 스키마 마이그레이션 |
+| `src/betman/` | 배트맨 프로토 승부식 NBA 승패 배당 수집·저장·점검 |
 | `src/elo/` | Elo 계산과 과거 경기 재생 |
 | `src/features/` | 경기 컨텍스트 피처 |
 | `src/predict/` | 오프라인 Elo 예측 CLI |

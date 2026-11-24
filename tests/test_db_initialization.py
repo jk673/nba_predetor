@@ -585,3 +585,37 @@ def test_raw_ddl_includes_prediction_storage(tmp_path):
     with sqlite3.connect(db_path) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(predictions)")}
         assert {"game_id", "model_type", "features", "home_win_prob_elo"} <= columns
+
+
+def test_raw_ddl_includes_proto_tables(tmp_path):
+    from src.db.initialize import initialize_database
+
+    db_path = str(tmp_path / "proto.db")
+    initialize_database(db_path)
+    with sqlite3.connect(db_path) as conn:
+        line_columns = {row[1] for row in conn.execute("PRAGMA table_info(proto_lines)")}
+        snapshot_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(proto_odds_snapshots)")
+        }
+        assert {
+            "gm_ts",
+            "match_seq",
+            "game_id",
+            "tipoff_utc",
+            "sale_end_utc",
+            "home_team_id",
+            "away_team_id",
+            "home_odds",
+            "away_odds",
+            "single_allowed",
+            "result",
+            "home_score",
+            "away_score",
+        } <= line_columns
+        assert {
+            "proto_line_id",
+            "observed_at",
+            "home_odds",
+            "away_odds",
+            "source",
+        } <= snapshot_columns
