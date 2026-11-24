@@ -375,3 +375,31 @@ def test_main_window_requests_days_around_today(monkeypatch):
 
     assert code == 0
     assert session.calls == ["20261109", "20261110", "20261111"]
+
+
+def test_parse_event_maps_relocated_franchises_to_current_teams():
+    """Pre-2008 ESPN data labels Seattle and Vancouver; they are stored, not skipped."""
+    event = make_event(
+        tipoff="2001-01-16T03:00Z", home=("SEA", "111"), away=("VAN", "98"), season_year=2001
+    )
+    assert event_skip_reason(event) is None
+    game = parse_event(event)
+    assert (game["home_abbr"], game["away_abbr"], game["season"]) == ("okc", "mem", 2000)
+
+
+def test_backfill_skips_duplicate_listing_and_scoreless_final(repo):
+    """Old ESPN days can list one game twice, or as a 0-0 final; only the real game is stored."""
+    events = [
+        make_event("1", home=("DAL", "102"), away=("PHI", "83")),
+        make_event("2", home=("DAL", "102"), away=("PHI", "83")),
+        make_event("3", home=("CHI", "0"), away=("DET", "0")),
+        make_event("4", home=("CHI", "83"), away=("DET", "110")),
+    ]
+    stats = ESPNBackfiller(client=make_client(FakeSession({"20251021": events})), repo=repo).run(
+        date(2025, 10, 21), date(2025, 10, 21)
+    )
+    assert stats.games_inserted == 2
+    assert stats.skipped["duplicate_matchup"] == 1
+    assert stats.skipped["final_without_winner"] == 1
+    assert repo.get_game(1) is not None and repo.get_game(4) is not None
+    assert repo.get_game(2) is None and repo.get_game(3) is None

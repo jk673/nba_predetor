@@ -72,9 +72,62 @@ The table has no season-type column, so these are distinguishable only by date.
 A postponed game keeps its own row with status `Postponed` and no score; the
 rescheduled game is a separate ESPN event with a different id.
 
+## Stored coverage (2026-11-11)
+
+Loaded for PRD section 5-B (past results). 33,733 games, 30 teams, no failed days.
+
+| Seasons | Notes |
+|---|---|
+| 2000-01 to 2003-04 | 29 teams (Charlotte Bobcats joined in 2004-05) |
+| 2004-05 to 2010-11 | 1,230 regular-season games each, plus playoffs |
+| 2011-12 | Lockout: 66-game season, 1,074 completed games |
+| 2012-13 to 2018-19 | 1,230 regular-season games each, plus playoffs (2012-13: one game cancelled) |
+| 2019-20 | Shortened by COVID: 1,143 completed games; resumed games were played at a neutral site |
+| 2020-21 | 72-game season: 1,171 completed games |
+| 2021-22 to 2025-26 | 1,230 regular-season games each, plus play-in and playoffs |
+| 2026-27 | In progress; refreshed by the daily timer |
+
+Seasons before 2000-01 are not loaded. ESPN has them, but coverage thins out
+(a January 1993 day returns one game, 1990 returns none) and was not checked.
+
+### Relocated and renamed franchises
+
+`teams` has one row per current franchise. Historical games are stored under
+that row (`src/teams.py`, `TEAM_ABBR_ALIASES`):
+
+| ESPN label in old data | Stored as |
+|---|---|
+| `SEA` Seattle SuperSonics (to 2007-08) | `okc` |
+| `VAN` Vancouver Grizzlies (2000-01) | `mem` |
+| `NJ` New Jersey Nets (to 2011-12) | `bkn` |
+| `CHA` Charlotte Hornets (to 2001-02) and Charlotte Bobcats (2004-05 to 2013-14) | `cha` |
+| `NO` New Orleans Hornets (from 2002-03) | `no` |
+
+The original Charlotte Hornets moved to New Orleans in 2002, but ESPN labels
+their Charlotte seasons `CHA`, so 2001-02 `cha` and 2002-03 `no` are the same
+roster. Elo ratings reset every season, so this does not affect them; a model
+that carries team strength across seasons must handle it.
+
+### Duplicate listings
+
+ESPN's older days sometimes list one game twice under a second event id
+(found: 2001-04-03, 2002-03-02 as 0-0 finals; 2003-01-04 with the real score).
+The loader stores one game per home/away pair per day and skips finals without
+a winner (`duplicate_matchup`, `final_without_winner` in the run summary).
+
+Known limitation: the `games` table has no neutral-site flag. Neutral-site games
+(the 2020 restart, international games, NBA Cup semifinals and final) are stored
+with ESPN's designated home team even though there is no real home court. The
+raw cache keeps ESPN's `neutralSite` field, so this can be added without
+re-downloading.
+
+Skipped events across all seasons: preseason, All-Star games, and Rising Stars
+(USA vs World).
+
 ## Raw cache
 
-Responses are saved to `data/raw/espn/scoreboard/YYYYMMDD.json` (gitignored), but
+Responses are saved to `data/raw/espn/scoreboard/YYYYMMDD.json` (gitignored, about
+550 MB for 2000-2026), but
 only for past days on which every game is settled. Today and days with upcoming
 or live games are always re-fetched. Use `--no-cache` to bypass the cache.
 

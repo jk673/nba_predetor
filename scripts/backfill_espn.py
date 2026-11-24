@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 # 1 October precedes opening night; preseason games in between are skipped by season type.
 DEFAULT_START_DATE = date(2025, 10, 1)
+FINAL_STATUSES = frozenset({"Finished", "After Over Time"})
 
 
 @dataclass
@@ -122,13 +123,25 @@ class ESPNBackfiller:
             self.stats.failed_days.append(day)
             return
 
+        # ESPN's older data occasionally lists a game twice under a second
+        # event id, sometimes as a 0-0 final. Keep one row per matchup per day.
+        seen: set[tuple[str, str]] = set()
         for event in scoreboard.get("events") or []:
             try:
                 reason = event_skip_reason(event)
                 if reason is not None:
                     self.stats.skipped[reason] += 1
                     continue
-                self._store(parse_event(event))
+                game = parse_event(event)
+                if game["status"] in FINAL_STATUSES and game["home_score"] == game["away_score"]:
+                    self.stats.skipped["final_without_winner"] += 1
+                    continue
+                matchup = (game["home_abbr"], game["away_abbr"])
+                if matchup in seen:
+                    self.stats.skipped["duplicate_matchup"] += 1
+                    continue
+                seen.add(matchup)
+                self._store(game)
             except Exception as e:
                 logger.error(f"{day}: event {event.get('id')} failed: {type(e).__name__}: {e}")
                 self.stats.games_failed += 1

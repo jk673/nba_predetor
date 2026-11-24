@@ -97,6 +97,9 @@ TEAM_ABBR_ALIASES: dict[str, str] = {
     "sas": "sa",
     "uta": "utah",
     "was": "wsh",
+    # Relocated franchises, as labelled in pre-2008 ESPN data
+    "sea": "okc",  # Seattle SuperSonics -> Oklahoma City Thunder (2008)
+    "van": "mem",  # Vancouver Grizzlies -> Memphis Grizzlies (2001)
 }
 
 # Full-name variants the API may return -> canonical StatPal abbreviation

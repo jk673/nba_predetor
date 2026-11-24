@@ -61,6 +61,12 @@ def test_resolve_unknown_returns_none(value):
     assert resolve_team_abbr(value) is None
 
 
+@pytest.mark.parametrize("old_abbr,current", [("SEA", "okc"), ("VAN", "mem"), ("NJ", "bkn")])
+def test_resolve_relocated_franchise_to_current_team(old_abbr, current):
+    """Historical ESPN labels map to the franchise's current row."""
+    assert resolve_team_abbr(old_abbr) == current
+
+
 # ===== DatabaseRepository.get_or_create_team =====
 
 

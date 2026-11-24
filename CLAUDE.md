@@ -1,7 +1,15 @@
 # NBA Win Predictor — Claude Code Project Memory
 
+## PRD first (MANDATORY)
+- **Read `docs/PRD.md` before starting any work.** It is the source of truth for what this project is for and what is out of scope.
+- Purpose in one line: make money on Betman Proto 승부식 NBA win/loss bets by comparing our win probabilities against Proto odds. Prediction accuracy is a means, not the goal.
+- Every plan must say which item of PRD section 5 it serves. If none fits, do not build it; ask the owner.
+- Write plans and reports in plain Korean. Explain any new term in one line the first time it appears.
+- Introducing a new prediction method or a new kind of data requires the owner's approval. Tuning numbers inside an approved method does not; report what changed and how the validation numbers moved.
+- Requests that fall under PRD section 6 (things we do not build) require changing the PRD first.
+
 ## Context / Goal
-- This repo builds an NBA win prediction system.
+- This repo builds an NBA win prediction system (see `docs/PRD.md` for the purpose it serves).
 - Primary goals:
   1) Reliable data ingestion + feature pipeline
   2) Train/evaluate models (baseline -> improved)
