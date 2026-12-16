@@ -22,7 +22,7 @@ from src.betman.client import BetmanBlockedError
 from src.db.repository import DatabaseRepository
 
 FIXTURE = json.loads(
-    (Path(__file__).parent / "fixtures" / "betman" / "round_250140.json").read_text(
+    (Path(__file__).parent / "fixtures" / "betman" / "synthetic_legacy_190901.json").read_text(
         encoding="utf-8"
     )
 )
@@ -31,7 +31,7 @@ BLOCK = "block"
 
 
 def round_payload(gm_ts: int) -> dict:
-    """A real round response (9 NBA win/loss lines) relabelled as another round."""
+    """Give the synthetic legacy round the number requested by the fake client."""
     payload = copy.deepcopy(FIXTURE)
     payload["gmTs"] = gm_ts
     payload["currentLottery"]["gmTs"] = gm_ts
@@ -74,7 +74,7 @@ def make_backfiller(client, repo=None):
 
 
 def test_round_number_is_two_digit_year_then_sequence():
-    assert round_number(2025, 140) == 250140
+    assert round_number(2019, 901) == 190901
     assert round_number(2014, 3) == 140003
 
 
@@ -85,7 +85,7 @@ def test_run_walks_rounds_until_ten_consecutive_empty(repo):
     stats = backfiller.run(2025, 2025, now=NOW)
 
     assert client.calls == list(range(250001, 250014))
-    assert (stats.rounds_fetched, stats.rounds_empty, stats.lines) == (13, 10, 27)
+    assert (stats.rounds_fetched, stats.rounds_empty, stats.lines) == (13, 10, 9)
     assert {line.gm_ts for line in repo.get_proto_lines()} == {250001, 250002, 250003}
     assert EMPTY_ROUNDS_TO_STOP == 10
 
@@ -139,7 +139,7 @@ def test_block_cools_down_once_then_continues():
 
     assert sleeps == [BLOCK_COOLDOWN_SECONDS] and BLOCK_COOLDOWN_SECONDS == 600
     assert client.calls[:2] == [250001, 250001]
-    assert not stats.blocked and stats.lines == 9
+    assert not stats.blocked and stats.lines == 3
 
 
 def test_second_consecutive_block_stops_the_run():
@@ -168,7 +168,7 @@ def test_dry_run_writes_nothing(repo):
 
     stats = backfiller.run(2025, 2025, now=NOW)
 
-    assert stats.lines == 9
+    assert stats.lines == 3
     assert repo.get_proto_lines() == []
 
 
@@ -191,8 +191,8 @@ def test_summary_reports_unmatched_lines(repo):
 
     summary = backfiller.run(2025, 2025, now=NOW).summary()
 
-    assert "Lines stored:     9" in summary
-    assert "not linked to a game: 9" in summary
+    assert "Lines stored:     3" in summary
+    assert "not linked to a game: 3" in summary
 
 
 def test_main_returns_2_when_blocked(monkeypatch, tmp_path):

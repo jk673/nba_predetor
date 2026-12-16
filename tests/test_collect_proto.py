@@ -19,22 +19,24 @@ from src.db.repository import DatabaseRepository
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "betman"
 KST = ZoneInfo("Asia/Seoul")
-# Round 260133 was captured with 13 settled and 6 unsettled NBA lines.
-NOW = datetime(2026, 11, 10, 10, 0, tzinfo=UTC)  # 19:00 KST
+ROUND_ID = 310902
+NOW = datetime(2031, 8, 14, 10, 0, tzinfo=UTC)  # 19:00 KST
 
 
-def load_fixture(name: str) -> dict:
-    return json.loads((FIXTURE_DIR / name).read_text(encoding="utf-8"))
+def load_round() -> dict:
+    return json.loads(
+        (FIXTURE_DIR / "synthetic_post_revamp_310902.json").read_text(encoding="utf-8")
+    )
 
 
 def settled(payload: dict) -> dict:
-    """The same round after every game has finished with a home win."""
+    """Settle the two open games as home wins, preserving the earlier away win."""
     payload = copy.deepcopy(payload)
     keys = payload["compSchedules"]["keys"]
     for row in payload["compSchedules"]["datas"]:
         if row[keys.index("gameResult")] is None:
             row[keys.index("gameResult")] = "0"
-            row[keys.index("mchScore")] = "110:100"
+            row[keys.index("mchScore")] = "126:93"
     return payload
 
 
@@ -70,68 +72,74 @@ def poll_snapshots(repo, gm_ts):
 
 
 def test_collect_once_stores_open_round_with_poll_snapshot(repo):
-    client = FakeClient([260133], {260133: load_fixture("round_post_revamp.json")})
+    client = FakeClient([ROUND_ID], {ROUND_ID: load_round()})
 
     stats = collect_once(client, repo, NOW)
 
-    assert stats.lines == 19
-    assert client.calls == [(260133, False)]
-    polls = poll_snapshots(repo, 260133)
-    assert len(polls) == 6  # only lines without a result
+    assert stats.lines == 3
+    assert client.calls == [(ROUND_ID, False)]
+    polls = poll_snapshots(repo, ROUND_ID)
+    open_ids = {line.id for line in repo.get_proto_lines(ROUND_ID) if line.match_seq in (835, 859)}
+    assert len(polls) == 2
+    assert {s.proto_line_id for s in polls} == open_ids
     assert {s.observed_at for s in polls} == {NOW.replace(tzinfo=None)}
 
 
 def test_collect_once_adds_a_poll_snapshot_per_cycle(repo):
-    client = FakeClient([260133], {260133: load_fixture("round_post_revamp.json")})
+    client = FakeClient([ROUND_ID], {ROUND_ID: load_round()})
 
     collect_once(client, repo, NOW)
     collect_once(client, repo, NOW + timedelta(minutes=15))
 
-    assert len(poll_snapshots(repo, 260133)) == 12
+    assert len(poll_snapshots(repo, ROUND_ID)) == 4
 
 
 def test_collect_once_refreshes_unsettled_rounds_without_cache(repo):
-    payload = load_fixture("round_post_revamp.json")
-    client = FakeClient([260133], {260133: payload})
+    payload = load_round()
+    client = FakeClient([ROUND_ID], {ROUND_ID: payload})
     collect_once(client, repo, NOW)
-    assert sum(line.result is None for line in repo.get_proto_lines(260133)) == 6
+    assert sum(line.result is None for line in repo.get_proto_lines(ROUND_ID)) == 2
 
     # Two days later the round is closed and its games have been played.
     later = NOW + timedelta(days=2)
-    client = FakeClient([], {260133: settled(payload)})
+    client = FakeClient([], {ROUND_ID: settled(payload)})
     collect_once(client, repo, later)
 
-    assert client.calls == [(260133, False)]
-    assert all(line.result is not None for line in repo.get_proto_lines(260133))
-    assert len(poll_snapshots(repo, 260133)) == 6  # no new poll for a closed round
+    assert client.calls == [(ROUND_ID, False)]
+    assert {line.match_seq: line.result for line in repo.get_proto_lines(ROUND_ID)} == {
+        821: "away",
+        835: "home",
+        859: "home",
+    }
+    assert len(poll_snapshots(repo, ROUND_ID)) == 2  # no new poll for a closed round
 
 
 def test_collect_once_same_round_open_and_unsettled_is_fetched_once(repo):
-    payload = load_fixture("round_post_revamp.json")
-    client = FakeClient([260133], {260133: payload})
+    payload = load_round()
+    client = FakeClient([ROUND_ID], {ROUND_ID: payload})
     collect_once(client, repo, NOW)
 
-    client = FakeClient([260133], {260133: payload})
+    client = FakeClient([ROUND_ID], {ROUND_ID: payload})
     collect_once(client, repo, NOW + timedelta(days=1))
 
-    assert client.calls == [(260133, False)]
+    assert client.calls == [(ROUND_ID, False)]
 
 
 def test_collect_once_can_skip_unsettled_refresh(repo):
-    payload = load_fixture("round_post_revamp.json")
-    collect_once(FakeClient([260133], {260133: payload}), repo, NOW)
+    payload = load_round()
+    collect_once(FakeClient([ROUND_ID], {ROUND_ID: payload}), repo, NOW)
 
-    client = FakeClient([], {260133: settled(payload)})
+    client = FakeClient([], {ROUND_ID: settled(payload)})
     collect_once(client, repo, NOW + timedelta(days=2), refresh_unsettled=False)
 
     assert client.calls == []
 
 
 def test_collect_once_ignores_unsettled_rounds_older_than_two_weeks(repo):
-    payload = load_fixture("round_post_revamp.json")
-    collect_once(FakeClient([260133], {260133: payload}), repo, NOW)
+    payload = load_round()
+    collect_once(FakeClient([ROUND_ID], {ROUND_ID: payload}), repo, NOW)
 
-    client = FakeClient([], {260133: settled(payload)})
+    client = FakeClient([], {ROUND_ID: settled(payload)})
     collect_once(client, repo, NOW + timedelta(days=30))
 
     assert client.calls == []
@@ -144,11 +152,11 @@ def test_collect_once_with_no_open_rounds_returns_zero_stats(repo):
 
 
 def kst(hour, minute):
-    return datetime(2026, 11, 10, hour, minute, tzinfo=KST)
+    return datetime(2031, 8, 14, hour, minute, tzinfo=KST)
 
 
 def test_run_loop_stops_at_until_time(repo):
-    client = FakeClient([260133], {260133: load_fixture("round_post_revamp.json")})
+    client = FakeClient([ROUND_ID], {ROUND_ID: load_round()})
     times = iter([kst(21, 40), kst(21, 55), kst(22, 10)])
     sleeps = []
 
@@ -161,10 +169,10 @@ def test_run_loop_stops_at_until_time(repo):
 
 
 def test_run_loop_refreshes_unsettled_rounds_only_in_the_first_cycle(repo):
-    payload = load_fixture("round_post_revamp.json")
-    collect_once(FakeClient([260133], {260133: payload}), repo, NOW)
-    client = FakeClient([], {260133: payload})  # closed, results still missing
-    start = datetime(2026, 11, 12, 18, 0, tzinfo=KST)
+    payload = load_round()
+    collect_once(FakeClient([ROUND_ID], {ROUND_ID: payload}), repo, NOW)
+    client = FakeClient([], {ROUND_ID: payload})  # closed, results still missing
+    start = datetime(2031, 8, 16, 18, 0, tzinfo=KST)
     times = iter([start, start + timedelta(minutes=15), start + timedelta(hours=5)])
 
     cycles = run_loop(
@@ -172,7 +180,7 @@ def test_run_loop_refreshes_unsettled_rounds_only_in_the_first_cycle(repo):
     )
 
     assert cycles == 2
-    assert client.calls == [(260133, False)]
+    assert client.calls == [(ROUND_ID, False)]
 
 
 def test_run_loop_survives_blocked_cycle(repo):
@@ -187,12 +195,12 @@ def test_run_loop_survives_blocked_cycle(repo):
 
 
 def test_main_without_loop_runs_once_and_returns_zero(monkeypatch, repo):
-    client = FakeClient([260133], {260133: load_fixture("round_post_revamp.json")})
+    client = FakeClient([ROUND_ID], {ROUND_ID: load_round()})
     monkeypatch.setattr(collect_proto, "BetmanClient", lambda **kwargs: client)
     monkeypatch.setattr(collect_proto, "DatabaseRepository", lambda: repo)
 
     assert collect_proto.main([]) == 0
-    assert len(repo.get_proto_lines(260133)) == 19
+    assert len(repo.get_proto_lines(ROUND_ID)) == 3
 
 
 def test_main_without_loop_returns_2_when_blocked(monkeypatch, repo):
@@ -211,8 +219,8 @@ def test_main_rejects_bad_until_time():
 
 
 def test_run_loop_started_after_stop_time_still_collects(repo):
-    client = FakeClient([260133], {260133: load_fixture("round_post_revamp.json")})
-    late = datetime(2026, 11, 10, 22, 30, tzinfo=KST)
+    client = FakeClient([ROUND_ID], {ROUND_ID: load_round()})
+    late = datetime(2031, 8, 14, 22, 30, tzinfo=KST)
     times = iter([late, late + timedelta(hours=23, minutes=35)])  # next day 22:05
 
     cycles = run_loop(
@@ -220,7 +228,7 @@ def test_run_loop_started_after_stop_time_still_collects(repo):
     )
 
     assert cycles == 1
-    assert len(repo.get_proto_lines(260133)) == 19
+    assert len(repo.get_proto_lines(ROUND_ID)) == 3
 
 
 class FlakyClient(FakeClient):
@@ -238,10 +246,10 @@ class FlakyClient(FakeClient):
 
 
 def test_run_loop_retries_unsettled_refresh_after_a_failed_first_cycle(repo):
-    payload = load_fixture("round_post_revamp.json")
-    collect_once(FakeClient([260133], {260133: payload}), repo, NOW)
-    client = FlakyClient([], {260133: settled(payload)}, error=BetmanBlockedError("reset"))
-    start = datetime(2026, 11, 12, 18, 0, tzinfo=KST)
+    payload = load_round()
+    collect_once(FakeClient([ROUND_ID], {ROUND_ID: payload}), repo, NOW)
+    client = FlakyClient([], {ROUND_ID: settled(payload)}, error=BetmanBlockedError("reset"))
+    start = datetime(2031, 8, 16, 18, 0, tzinfo=KST)
     times = iter([start, start + timedelta(minutes=15), start + timedelta(hours=5)])
 
     cycles = run_loop(
@@ -249,8 +257,8 @@ def test_run_loop_retries_unsettled_refresh_after_a_failed_first_cycle(repo):
     )
 
     assert cycles == 2
-    assert client.calls == [(260133, False)]
-    assert all(line.result is not None for line in repo.get_proto_lines(260133))
+    assert client.calls == [(ROUND_ID, False)]
+    assert all(line.result is not None for line in repo.get_proto_lines(ROUND_ID))
 
 
 def test_run_loop_survives_unexpected_error(repo):
@@ -265,11 +273,11 @@ def test_run_loop_survives_unexpected_error(repo):
 
 
 def test_main_reports_skipped_rows(monkeypatch, repo, capsys):
-    payload = load_fixture("round_post_revamp.json")
+    payload = load_round()
     keys = payload["compSchedules"]["keys"]
     moneyline = next(r for r in payload["compSchedules"]["datas"] if r[keys.index("handi")] == 21)
     moneyline[keys.index("homeId")] = "EAST"
-    client = FakeClient([260133], {260133: payload})
+    client = FakeClient([ROUND_ID], {ROUND_ID: payload})
     monkeypatch.setattr(collect_proto, "BetmanClient", lambda **kwargs: client)
     monkeypatch.setattr(collect_proto, "DatabaseRepository", lambda: repo)
 
