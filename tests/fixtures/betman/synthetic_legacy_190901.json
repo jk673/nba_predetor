@@ -1,0 +1,41 @@
+{
+  "_synthetic": "Invented legacy round for offline tests. No captured data.",
+  "gmTs": 190901,
+  "currentLottery": {
+    "gmTs": 190901,
+    "saleStartDate": 1565233200000,
+    "saleEndDate": 1565313300000
+  },
+  "compSchedules": {
+    "keys": [
+      "matchSeq", "leagueCode", "handi", "betTypNm", "homeId", "awayId",
+      "gameDate", "endDate", "winAllot", "loseAllot", "drawAllot", "winHandi", "loseHandi",
+      "sgl", "gameResult", "mchScore", "gameReject", "buyReject"
+    ],
+    "datas": [
+      [747, "BK002", 0, "", "TOR", "SAS", 1565315100000, 1565313300000, 2.47, 1.39, 0, 0, 0, "2", "0", "124:91", "0", "0"],
+      [711, "BK002", 0, "", "ORL", "NOP", 1565300400000, 1565298600000, 2.63, 1.37, 0, 0, 0, "0", "0", "131:89", "0", "0"],
+      [712, "BK002", 9, "", "ORL", "NOP", 1565300400000, 1565298600000, 1.81, 1.79, 0, 0, 0, "0", "2", null, "0", "0"],
+      [718, "XX901", 0, "", "RED", "BLUE", 1565305200000, 1565303400000, 3.31, 1.23, 0, 0, 0, "0", "2", "1:5", "0", "0"],
+      [723, "BK002", 0, "", "MIN", "PHO", 1565305200000, 1565303400000, 1.19, 3.87, 0, 0, 0, "1", "2", "83:129", "0", "0"]
+    ]
+  },
+  "tooltipList": [
+    {
+      "GM_SEQ": 747, "CHG_DTM": "20190809001705",
+      "BCHG_W_ODDS": 239, "BCHG_L_ODDS": 143, "ACHG_W_ODDS": 247, "ACHG_L_ODDS": 139
+    },
+    {
+      "GM_SEQ": 712, "CHG_DTM": "20190808181200",
+      "BCHG_W_ODDS": 177, "BCHG_L_ODDS": 183, "ACHG_W_ODDS": 181, "ACHG_L_ODDS": 179
+    },
+    {
+      "GM_SEQ": 711, "CHG_DTM": "20190808193712345678",
+      "BCHG_W_ODDS": 277, "BCHG_L_ODDS": 133, "ACHG_W_ODDS": 263, "ACHG_L_ODDS": 137
+    },
+    {
+      "GM_SEQ": 747, "CHG_DTM": "20190808150000",
+      "BCHG_W_ODDS": 231, "BCHG_L_ODDS": 147, "ACHG_W_ODDS": 239, "ACHG_L_ODDS": 143
+    }
+  ]
+}
